@@ -34,6 +34,7 @@ var _ = profile.RegisterProfile(profile.Profile{
 							TriggeredRules: []int{
 								1,
 								1234,
+								1235,
 								// 2,
 								15,
 								110,
@@ -71,6 +72,7 @@ SecRule REQBODY_PROCESSOR "" "id: 10, log"
 SecRequestBodyAccess On
 SecRule ARGS:/^t1$/ "aaa" "id:1,phase:1,block,log"
 SecRule &ARGS_GET:/t.*/ "@gt 2" "id: 1234, phase:1, block, log, setenv:test=some-secret"
+SecRule &ARGS_GET:/t.*/|!ARGS_GET:t2 "@eq 2" "id:1235,phase:1,pass,log"
 # TODO
 #SecRule &ARGS_GET|!ARGS_GET:/.*/ "@eq 0" "id: 1500, phase:1, block, log"
 SecRule REQUEST_METHOD "POST" "id:15, log"

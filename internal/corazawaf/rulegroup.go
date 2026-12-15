@@ -334,6 +334,7 @@ RulesLoop:
 
 	// Reset Skip counter at the end of each phase. Skip actions work only within the current processing phase
 	tx.Skip = 0
+	tx.resetRuleFieldValues()
 
 	// The cache is only valid within a phase, and its entries keep every transformed
 	// value alive. Empty it now rather than when the next phase starts: a connector

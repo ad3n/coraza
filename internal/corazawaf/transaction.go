@@ -81,6 +81,7 @@ type Transaction struct {
 	WAF *WAF
 
 	transformationCache map[transformationKey]transformationValue
+	ruleFieldValues     []collections.FieldValue
 	// Transaction ID
 	id string
 
@@ -687,26 +688,16 @@ func (tx *Transaction) GetField(rv ruleVariableParams) []types.MatchData {
 	// in the most common scenario filteredMatches length will be
 	// the same as matches length, so we avoid allocating per result.
 	// We reuse the matches slice to store filtered results avoiding extra allocation.
-	filteredCount := 0
-	for _, c := range matches {
-		isException := false
-		lkey := strings.ToLower(c.Key())
-		for _, ex := range rv.Exceptions {
-			// KeyStr is only meaningful without KeyRx: a regex exception from ctl
-			// carries an empty KeyStr, which would otherwise match a key named "".
-			if (ex.KeyRx != nil && ex.KeyRx.MatchString(lkey)) || (ex.KeyRx == nil && (ex.KeyStr == "" || strings.ToLower(ex.KeyStr) == lkey)) {
-				isException = true
-				break
+	if len(rv.Exceptions) != 0 {
+		filtered := matches[:0]
+		for _, match := range matches {
+			if !isFieldException(match.Key(), rv.Exceptions) {
+				filtered = append(filtered, match)
 			}
 		}
 
-		if !isException {
-			matches[filteredCount] = c
-			filteredCount++
-		}
+		matches = filtered
 	}
-
-	matches = matches[:filteredCount]
 
 	if rv.Count {
 		count := len(matches)
@@ -722,6 +713,72 @@ func (tx *Transaction) GetField(rv ruleVariableParams) []types.MatchData {
 	return matches
 }
 
+func (tx *Transaction) resetRuleFieldValues() {
+	const maxRetainedRuleFieldValues = 64
+	if cap(tx.ruleFieldValues) > maxRetainedRuleFieldValues {
+		tx.ruleFieldValues = nil
+		return
+	}
+
+	clear(tx.ruleFieldValues[:cap(tx.ruleFieldValues)])
+}
+
+func (tx *Transaction) readRuleFieldValues(dst []collections.FieldValue, rv ruleVariableParams) []collections.FieldValue {
+	dst = dst[:0]
+	col := tx.Collection(rv.Variable)
+	if col == nil {
+		return dst
+	}
+
+	if rv.KeyStr != "" || rv.KeyRx != nil {
+		if _, ok := col.(collection.Keyed); !ok {
+			for _, match := range tx.GetField(rv) {
+				dst = append(dst, collections.FieldValue{Variable: match.Variable(), Key: match.Key(), Value: match.Value()})
+			}
+
+			return dst
+		}
+	}
+
+	dst = collections.AppendFieldValues(dst, col, rv.KeyStr, rv.KeyRx)
+	if len(rv.Exceptions) != 0 {
+		filtered := dst[:0]
+		for _, match := range dst {
+			if !isFieldException(match.Key, rv.Exceptions) {
+				filtered = append(filtered, match)
+			}
+		}
+
+		dst = filtered
+	}
+
+	if rv.Count {
+		count := strconv.Itoa(len(dst))
+		dst = append(dst[:0], collections.FieldValue{Variable: rv.Variable, Key: rv.KeyStr, Value: count})
+	}
+
+	return dst
+}
+
+func isFieldException(key string, exceptions []ruleVariableException) bool {
+	lowerKey := strings.ToLower(key)
+	for _, exception := range exceptions {
+		if exception.KeyRx != nil {
+			if exception.KeyRx.MatchString(lowerKey) {
+				return true
+			}
+
+			continue
+		}
+
+		if exception.KeyStr == "" || strings.ToLower(exception.KeyStr) == lowerKey {
+			return true
+		}
+	}
+
+	return false
+}
+
 // RemoveRuleTargetByID removes the VARIABLE:KEY from the rule ID.
 // It is mostly used by CTL to dynamically remove targets from rules.
 // key is an exact string to match against the variable name; keyRx is an
@@ -729,6 +786,10 @@ func (tx *Transaction) GetField(rv ruleVariableParams) []types.MatchData {
 // key for pattern-based matching (e.g. removing all ARGS matching
 // /^json\.\d+\.field$/ from a given rule).
 func (tx *Transaction) RemoveRuleTargetByID(id int, variable variables.RuleVariable, key string, keyRx *regexp.Regexp) {
+	if tx.ruleRemoveTargetByID == nil {
+		tx.ruleRemoveTargetByID = make(map[int][]ruleVariableParams)
+	}
+
 	c := ruleVariableParams{
 		Variable: variable,
 		KeyStr:   key,
@@ -1762,9 +1823,10 @@ func (tx *Transaction) Close() error {
 		tx.ruleRemoveByID = nil
 		tx.ruleRemoveByIDRanges = nil
 		tx.ruleRemoveTargetByID = nil
-		tx.stopWatches = nil
+		clear(tx.stopWatches)
 		tx.debugLogger = nil
 		clear(tx.transformationCache)
+		tx.resetRuleFieldValues()
 		tx.WAF.txPool.Put(tx)
 	}()
 

@@ -672,7 +672,7 @@ func TestTransformArgSimple(t *testing.T) {
 	rule := NewRule()
 	_ = rule.AddTransformation("AppendA", transformationAppendA)
 	_ = rule.AddTransformation("AppendB", transformationAppendB)
-	arg, errs := rule.transformArg(md, transformationCache)
+	arg, errs := rule.transformArg(md.Value(), transformationCache)
 	if errs != nil {
 		t.Fatalf("Unexpected errors executing transformations: %v", errs)
 	}
@@ -684,7 +684,7 @@ func TestTransformArgSimple(t *testing.T) {
 		t.Errorf("Expected 2 transformations in cache (one per step), got %d", len(transformationCache))
 	}
 	// Repeating the same transformation, expecting still two elements in the cache (cache hit)
-	arg, errs = rule.transformArg(md, transformationCache)
+	arg, errs = rule.transformArg(md.Value(), transformationCache)
 	if errs != nil {
 		t.Fatalf("Unexpected errors executing transformations: %v", errs)
 	}
@@ -714,7 +714,7 @@ func TestTransformArgPrefixSharing(t *testing.T) {
 	_ = rule2.AddTransformation("AppendB", transformationAppendB)
 
 	// Evaluate rule1 first — caches the AppendA intermediate
-	arg1, errs := rule1.transformArg(md, transformationCache)
+	arg1, errs := rule1.transformArg(md.Value(), transformationCache)
 	if errs != nil {
 		t.Fatalf("Unexpected errors: %v", errs)
 	}
@@ -726,7 +726,7 @@ func TestTransformArgPrefixSharing(t *testing.T) {
 	}
 
 	// Evaluate rule2 — should reuse the cached AppendA result and only compute AppendB
-	arg2, errs := rule2.transformArg(md, transformationCache)
+	arg2, errs := rule2.transformArg(md.Value(), transformationCache)
 	if errs != nil {
 		t.Fatalf("Unexpected errors: %v", errs)
 	}
@@ -758,8 +758,8 @@ func TestClearTransformationsResetsID(t *testing.T) {
 	_ = ruleB.AddTransformation("AppendA", transformationAppendA)
 	_ = ruleB.AddTransformation("AppendB", transformationAppendB)
 
-	argA, _ := ruleA.transformArg(md, transformationCache)
-	argB, _ := ruleB.transformArg(md, transformationCache)
+	argA, _ := ruleA.transformArg(md.Value(), transformationCache)
+	argB, _ := ruleB.transformArg(md.Value(), transformationCache)
 
 	if argA != "testB" {
 		t.Errorf("Rule A (t:none resets): expected \"testB\", got %q", argA)
@@ -796,8 +796,8 @@ func TestTransformArgPrefixSharingKeepsErrors(t *testing.T) {
 
 	// ruleA and ruleB share a three-step prefix and differ in the last step.
 	ruleA, ruleB := newRule("fail4a"), newRule("fail4b")
-	_, _ = ruleA.transformArg(md, transformationCache)
-	_, _ = ruleB.transformArg(md, transformationCache)
+	_, _ = ruleA.transformArg(md.Value(), transformationCache)
+	_, _ = ruleB.transformArg(md.Value(), transformationCache)
 
 	tests := []struct {
 		name string
@@ -809,7 +809,7 @@ func TestTransformArgPrefixSharingKeepsErrors(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, errs := tt.rule.transformArg(md, transformationCache)
+			_, errs := tt.rule.transformArg(md.Value(), transformationCache)
 			if len(errs) != 4 {
 				t.Fatalf("got %d errors, want 4", len(errs))
 			}

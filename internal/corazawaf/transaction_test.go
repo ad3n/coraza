@@ -1212,7 +1212,7 @@ func TestRelevantAuditLoggingWithoutAuditFlag(t *testing.T) {
 // Transaction: when it does, make sure the field is reset on pool reuse, then
 // update wantFields.
 func TestTransactionFieldCount(t *testing.T) {
-	const wantFields = 35
+	const wantFields = 36
 	if got := reflect.TypeFor[Transaction]().NumField(); got != wantFields {
 		t.Fatalf("Transaction has %d fields, want %d. If you added a field, make sure it "+
 			"is reset on pool reuse in newTransaction() (or Close()), then update wantFields.", got, wantFields)
@@ -1581,6 +1581,9 @@ func TestTransactionSyncPool(t *testing.T) {
 
 	tx.context = context.WithValue(tx.context, requestContextKey{}, strings.Repeat("request-context", 1024))
 	tx.transformationCache[transformationKey{}] = transformationValue{arg: strings.Repeat("transformed-body", 1024)}
+	fieldStorage := []collections.FieldValue{{Variable: variables.RequestBody, Value: "request contents"}}
+	tx.ruleFieldValues = fieldStorage[:0]
+	tx.stopWatches[types.PhaseRequestHeaders] = 1
 	retainedMatches := tx.MatchedRules()
 
 	for i := range 1000 {
@@ -1590,6 +1593,10 @@ func TestTransactionSyncPool(t *testing.T) {
 
 		if tx.context != nil || len(tx.transformationCache) != 0 || len(tx.matchedRules) != 0 {
 			t.Fatal("closed transaction retains request context, transformation cache or matched rules")
+		}
+
+		if fieldStorage[0] != (collections.FieldValue{}) || len(tx.stopWatches) != 0 {
+			t.Fatal("closed transaction retains field values or phase timings")
 		}
 
 		if len(retainedMatches) != 1 || retainedMatches[0] == nil {
@@ -1831,6 +1838,21 @@ func BenchmarkTxGetField(b *testing.B) {
 		b.Fatalf("Failed to close transaction: %s", err.Error())
 	}
 	b.ReportAllocs()
+}
+
+func BenchmarkRuleFieldSnapshot(b *testing.B) {
+	tx := makeTransaction(b)
+	rv := ruleVariableParams{Variable: variables.Args}
+	values := tx.readRuleFieldValues(nil, rv)
+	b.ReportAllocs()
+
+	for b.Loop() {
+		values = tx.readRuleFieldValues(values, rv)
+	}
+
+	if err := tx.Close(); err != nil {
+		b.Fatal(err)
+	}
 }
 
 // makeTransactionWithJSONArgs creates a transaction that includes JSON-array-style

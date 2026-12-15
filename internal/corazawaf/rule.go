@@ -237,6 +237,9 @@ func (r *Rule) doEvaluate(logger debuglog.Logger, phase types.RulePhase, tx *Tra
 
 		r.matchVariable(tx, md)
 	default:
+		fieldValues := tx.ruleFieldValues
+		tx.ruleFieldValues = nil
+
 		// Chain children carry ID_ == noID; ctl:ruleRemoveTarget* stores exceptions
 		// under the parent's ID, so chain children must look up via ParentID_.
 		rid := r.ID_
@@ -250,7 +253,6 @@ func (r *Rule) doEvaluate(logger debuglog.Logger, phase types.RulePhase, tx *Tra
 				continue
 			}
 
-			var values []types.MatchData
 			// v is a copy, but its Exceptions still share the rule's backing
 			// array; clip it so the append below cannot write into that array.
 			v.Exceptions = slices.Clip(v.Exceptions)
@@ -260,7 +262,7 @@ func (r *Rule) doEvaluate(logger debuglog.Logger, phase types.RulePhase, tx *Tra
 				}
 			}
 
-			values = tx.GetField(v)
+			fieldValues = tx.readRuleFieldValues(fieldValues, v)
 
 			vLog := logger
 			if logger.Debug().IsEnabled() {
@@ -270,20 +272,17 @@ func (r *Rule) doEvaluate(logger debuglog.Logger, phase types.RulePhase, tx *Tra
 			vLog.Debug().Msg("Expanding arguments for rule")
 
 			useCache := transformationCacheable(v)
-			args := make([]string, 1)
-			var errs []error
-			var argsLen int
-			for _, arg := range values {
+			var singleArg [1]string
+			for _, arg := range fieldValues {
+				args := singleArg[:]
+				var errs []error
 				switch {
 				case r.MultiMatch:
-					args, errs = r.transformMultiMatchArg(arg)
-					argsLen = len(args)
+					args, errs = r.executeTransformationsMultimatch(arg.Value)
 				case useCache:
-					args[0], errs = r.transformArg(arg, cache)
-					argsLen = 1
+					args[0], errs = r.transformArg(arg.Value, cache)
 				default:
-					args[0], errs = r.executeTransformations(arg.Value())
-					argsLen = 1
+					args[0], errs = r.executeTransformations(arg.Value)
 				}
 
 				if len(errs) > 0 {
@@ -298,7 +297,7 @@ func (r *Rule) doEvaluate(logger debuglog.Logger, phase types.RulePhase, tx *Tra
 				}
 
 				// args represents the transformed variables
-				for _, carg := range args[:argsLen] {
+				for _, carg := range args {
 					evalLog := vLog.
 						Debug().
 						Str("operator_function", r.operator.Function).
@@ -309,8 +308,8 @@ func (r *Rule) doEvaluate(logger debuglog.Logger, phase types.RulePhase, tx *Tra
 					switch {
 					case match:
 						mr := &corazarules.MatchData{
-							Variable_:   arg.Variable(),
-							Key_:        arg.Key(),
+							Variable_:   arg.Variable,
+							Key_:        arg.Key,
 							Value_:      carg,
 							ChainLevel_: chainLevel,
 						}
@@ -372,6 +371,8 @@ func (r *Rule) doEvaluate(logger debuglog.Logger, phase types.RulePhase, tx *Tra
 				}
 			}
 		}
+
+		tx.ruleFieldValues = fieldValues[:0]
 	}
 
 	if len(matchedValues) == 0 {
@@ -450,13 +451,6 @@ func (r *Rule) doEvaluate(logger debuglog.Logger, phase types.RulePhase, tx *Tra
 	return matchedValues
 }
 
-func (r *Rule) transformMultiMatchArg(arg types.MatchData) ([]string, []error) {
-	// TODOs:
-	// - We don't need to run every transformation. We could try for each until found
-	// - Cache is not used for multimatch
-	return r.executeTransformationsMultimatch(arg.Value())
-}
-
 // transformationCacheable reports whether the values of rv are worth sending through
 // the transformation cache. This is about usefulness, not safety: a value that is a
 // fresh string every time is still keyed correctly (see transformationKey), but its
@@ -477,8 +471,7 @@ func transformationCacheable(rv ruleVariableParams) bool {
 
 // transformArg runs the rule's transformations on arg through the per-phase cache.
 // Callers skip it for variables that are not transformationCacheable.
-func (r *Rule) transformArg(arg types.MatchData, cache map[transformationKey]transformationValue) (string, []error) {
-	argValue := arg.Value()
+func (r *Rule) transformArg(argValue string, cache map[transformationKey]transformationValue) (string, []error) {
 	if len(r.transformations) == 0 {
 		return argValue, nil
 	}

@@ -26,5 +26,5 @@ docs/benchmarks/*
 docs/audits/*
 !docs/audits/2026-10-08-pool-safety/
 build/
-
+docs
 go.work.sum
