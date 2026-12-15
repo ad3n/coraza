@@ -37,17 +37,6 @@ type validateByteRange struct {
 	validBytes [256]bool // array, not slice, so don't pass as-is to functions
 }
 
-type textByteRange struct{}
-
-var textByteRangeTable = func() validateByteRange {
-	var table validateByteRange
-	for i := range table.validBytes {
-		table.validBytes[i] = i >= 32 && i != 127 || i == 9 || i == 10 || i == 13
-	}
-
-	return table
-}()
-
 var _ plugintypes.Operator = (*validateByteRange)(nil)
 
 func newValidateByteRange(options plugintypes.OperatorOptions) (plugintypes.Operator, error) {
@@ -101,10 +90,6 @@ func newValidateByteRange(options plugintypes.OperatorOptions) (plugintypes.Oper
 		}
 	}
 
-	if hasTextByteRangeSIMD && validBytes == textByteRangeTable.validBytes {
-		return textByteRange{}, nil
-	}
-
 	return &validateByteRange{validBytes: validBytes}, nil
 }
 
@@ -116,6 +101,11 @@ func validateByte(b int) error {
 }
 
 func (o *validateByteRange) Evaluate(tx plugintypes.TransactionState, data string) bool {
+	if data == "" {
+		return false
+	}
+	// we must iterate each byte from input and check if it is in the range
+	// if every byte is within the range we return false
 	for i := 0; i < len(data); i++ {
 		c := data[i]
 		if !o.validBytes[c] {
@@ -123,14 +113,6 @@ func (o *validateByteRange) Evaluate(tx plugintypes.TransactionState, data strin
 		}
 	}
 	return false
-}
-
-func (textByteRange) Evaluate(tx plugintypes.TransactionState, data string) bool {
-	if hasTextByteRangeSIMD && len(data) >= 16 {
-		return invalidTextBytes(data)
-	}
-
-	return textByteRangeTable.Evaluate(tx, data)
 }
 
 func init() {

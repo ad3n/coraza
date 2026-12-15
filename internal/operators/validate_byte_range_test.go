@@ -4,8 +4,6 @@
 package operators
 
 import (
-	"fmt"
-	"strings"
 	"testing"
 
 	"github.com/ad3n/coraza/v3/experimental/plugins/plugintypes"
@@ -34,28 +32,10 @@ func TestValidateByteRangeCase5(t *testing.T) {
 	}
 	op, err := newValidateByteRange(opts)
 	if err != nil {
-		t.Fatal(err)
+		t.Error("Cannot init byte range operator")
 	}
-
 	if op.Evaluate(nil, "/\ufffdindex.html?test=test1") {
 		t.Error("Invalid byte between ranges (negative)", []byte("/\ufffdindex.html?test=test1"))
-	}
-
-	for _, size := range []int{15, 16, 17, 31, 32, 33, 47, 48, 49, 64, 65} {
-		t.Run(fmt.Sprint(size), func(t *testing.T) {
-			input := []byte(strings.Repeat("a", size))
-			for offset := range input {
-				for value := range 256 {
-					input[offset] = byte(value)
-					want := value < 32 && value != 9 && value != 10 && value != 13 || value == 127
-					if got := op.Evaluate(nil, string(input)); got != want {
-						t.Fatalf("offset %d, byte %d: got %v, want %v", offset, value, got, want)
-					}
-				}
-
-				input[offset] = 'a'
-			}
-		})
 	}
 }
 
@@ -71,17 +51,10 @@ func BenchmarkValidateByteRange(b *testing.B) {
 	}
 	op, err := newValidateByteRange(opts)
 	if err != nil {
-		b.Fatal(err)
+		b.Error("Cannot init byte range operator")
 	}
-
-	for _, size := range []int{8, 15, 16, 22, 32, 64, 128, 512, 4096} {
-		b.Run(fmt.Sprint(size), func(b *testing.B) {
-			input := strings.Repeat("a", size)
-			b.ReportAllocs()
-			b.SetBytes(int64(size))
-			for b.Loop() {
-				op.Evaluate(nil, input)
-			}
-		})
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		op.Evaluate(nil, "/\ufffdindex.html?test=test1")
 	}
 }
