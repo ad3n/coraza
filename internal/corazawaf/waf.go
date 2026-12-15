@@ -192,6 +192,11 @@ func (w *WAF) NewTransaction() *Transaction {
 // NewTransactionWithOptions Creates a new initialized transaction for this WAF
 // instance with the provided options
 func (w *WAF) NewTransactionWithOptions(opts Options) *Transaction {
+	if !isValidTransactionID(opts.ID) {
+		w.Logger.Warn().Msg("Transaction ID contains a path separator or control character, generating a new one")
+		opts.ID = ""
+	}
+
 	if opts.ID == "" {
 		opts.ID = stringutils.RandomString(19)
 	}
@@ -201,6 +206,19 @@ func (w *WAF) NewTransactionWithOptions(opts Options) *Transaction {
 	}
 
 	return w.newTransaction(opts)
+}
+
+// isValidTransactionID reports whether id can be used verbatim wherever the
+// transaction ID ends up: as one element of the concurrent audit log file path
+// and as a field of single-line log records. Only bytes that break either use
+// are refused, anything else (UUIDs, proxy request IDs, ...) is kept as is.
+func isValidTransactionID(id string) bool {
+	for i := 0; i < len(id); i++ {
+		if c := id[i]; c == '/' || c == '\\' || c < 0x20 || c == 0x7f {
+			return false
+		}
+	}
+	return true
 }
 
 // NewTransactionWithID Creates a new initialized transaction for this WAF instance
