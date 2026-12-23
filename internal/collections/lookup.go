@@ -31,13 +31,19 @@ func AppendFieldValues(dst []FieldValue, col collection.Collection, key string, 
 	case *SizeCollection:
 		return append(dst, FieldValue{Variable: c.variable, Value: strconv.Itoa(c.size())})
 	case *ConcatKeyed:
-		start := len(dst)
 		for _, part := range c.data {
-			dst = AppendFieldValues(dst, part, key, rx)
-		}
-
-		for i := start; i < len(dst); i++ {
-			dst[i].Variable = c.variable
+			switch part := part.(type) {
+			case *NamedCollection:
+				dst = part.appendFieldValues(dst, key, rx, c.variable, false)
+			case *NamedCollectionNames:
+				dst = part.collection.appendFieldValues(dst, key, rx, c.variable, true)
+			default:
+				start := len(dst)
+				dst = AppendFieldValues(dst, part, key, rx)
+				for i := start; i < len(dst); i++ {
+					dst[i].Variable = c.variable
+				}
+			}
 		}
 
 		return dst

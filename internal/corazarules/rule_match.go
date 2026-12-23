@@ -16,15 +16,8 @@ import (
 // MatchData works like VariableKey but is used for logging,
 // so it contains the collection as a string, and its value
 type MatchData struct {
-	// Variable
-	Variable_ variables.RuleVariable
-	// NameAs_, when set, names the match in MATCHED_VAR_NAME and MATCHED_VARS
-	// instead of Variable_ (multiphase build: ARGS split into _GET and _POST).
-	NameAs_ variables.RuleVariable
 	// Key of the variable, blank if no key is required
 	Key_ string
-	// Count is true when the match is the count of a collection (&ARGS)
-	Count_ bool
 	// Value of the current VARIABLE:KEY
 	Value_ string
 	// Macro expanded message
@@ -34,6 +27,13 @@ type MatchData struct {
 	// Keeps track of the chain depth in which the data matched.
 	// Multiphase specific field
 	ChainLevel_ int
+	// Variable
+	Variable_ variables.RuleVariable
+	// NameAs_, when set, names the match in MATCHED_VAR_NAME and MATCHED_VARS
+	// instead of Variable_ (multiphase build: ARGS split into _GET and _POST).
+	NameAs_ variables.RuleVariable
+	// Count is true when the match is the count of a collection (&ARGS)
+	Count_ bool
 }
 
 var _ types.MatchData = (*MatchData)(nil)
@@ -85,6 +85,9 @@ var DisruptiveActionMap = map[string]DisruptiveAction{
 // MatchedRule contains a list of macro expanded messages,
 // matched variables and a pointer to the rule
 type MatchedRule struct {
+	Rule_ types.RuleMetadata
+
+	Context_ context.Context
 	// Macro expanded message
 	Message_ string
 	// Macro expanded logdata
@@ -93,15 +96,6 @@ type MatchedRule struct {
 	URI_ string
 	// Transaction id
 	TransactionID_ string
-	// Is disruptive
-	Disruptive_ bool
-	// Name of the disruptive action
-	// Note: not exposed in coraza v3.0.*
-	DisruptiveAction_ DisruptiveAction
-	// Is meant to be logged to error log
-	Log_ bool
-	// Is meant to be included in audit log
-	Audit_ bool
 	// Server IP address
 	ServerIPAddress_ string
 	// Client IP address
@@ -109,9 +103,15 @@ type MatchedRule struct {
 	// A slice of matched variables
 	MatchedDatas_ []types.MatchData
 
-	Rule_ types.RuleMetadata
-
-	Context_ context.Context
+	// Name of the disruptive action
+	// Note: not exposed in coraza v3.0.*
+	DisruptiveAction_ DisruptiveAction
+	// Is disruptive
+	Disruptive_ bool
+	// Is meant to be logged to error log
+	Log_ bool
+	// Is meant to be included in audit log
+	Audit_ bool
 }
 
 var _ types.MatchedRule = (*MatchedRule)(nil)
@@ -216,17 +216,34 @@ func (mr MatchedRule) writeDetails(log *strings.Builder, matchData types.MatchDa
 	if len(data) > maxSizeLogMessage {
 		data = data[:maxSizeLogMessage]
 	}
-	fmt.Fprintf(log, "[file %q] [line %q] [id %q] [rev %q] [msg %q] [data %q] [severity %q] [ver %q] [maturity %q] [accuracy %q]",
-		mr.Rule_.File(), strconv.Itoa(mr.Rule_.Line()), strconv.Itoa(mr.Rule_.ID()), mr.Rule_.Revision(), msg, data, mr.Rule_.Severity().String(), mr.Rule_.Version(),
-		strconv.Itoa(mr.Rule_.Maturity()), strconv.Itoa(mr.Rule_.Accuracy()))
+	writeQuotedField(log, "[file ", mr.Rule_.File())
+	writeQuotedField(log, " [line ", strconv.Itoa(mr.Rule_.Line()))
+	writeQuotedField(log, " [id ", strconv.Itoa(mr.Rule_.ID()))
+	writeQuotedField(log, " [rev ", mr.Rule_.Revision())
+	writeQuotedField(log, " [msg ", msg)
+	writeQuotedField(log, " [data ", data)
+	writeQuotedField(log, " [severity ", mr.Rule_.Severity().String())
+	writeQuotedField(log, " [ver ", mr.Rule_.Version())
+	writeQuotedField(log, " [maturity ", strconv.Itoa(mr.Rule_.Maturity()))
+	writeQuotedField(log, " [accuracy ", strconv.Itoa(mr.Rule_.Accuracy()))
 	for _, t := range mr.Rule_.Tags() {
-		fmt.Fprintf(log, " [tag %q]", t)
+		writeQuotedField(log, " [tag ", t)
 	}
 	uri := mr.URI_
 	if len(uri) > maxSizeLogMessage {
 		uri = uri[:maxSizeLogMessage]
 	}
-	fmt.Fprintf(log, " [hostname %q] [uri %q] [unique_id %q]", mr.ServerIPAddress_, uri, mr.TransactionID_)
+	writeQuotedField(log, " [hostname ", mr.ServerIPAddress_)
+	writeQuotedField(log, " [uri ", uri)
+	writeQuotedField(log, " [unique_id ", mr.TransactionID_)
+}
+
+// AppendQuote uses the same Go string escaping as fmt's %q.
+func writeQuotedField(log *strings.Builder, prefix, value string) {
+	var scratch [320]byte
+	log.WriteString(prefix)
+	log.Write(strconv.AppendQuote(scratch[:0], value))
+	log.WriteByte(']')
 }
 
 func (mr MatchedRule) writeExtraRuleDetails(log *strings.Builder, matchData types.MatchData, n int) {
@@ -278,7 +295,8 @@ func (mr MatchedRule) AuditLog() string {
 			writeMatchesOmitted(log, len(mr.MatchedDatas_)-n)
 			break
 		}
-		fmt.Fprintf(log, "[client %q] ", mr.ClientIPAddress_)
+		writeQuotedField(log, "[client ", mr.ClientIPAddress_)
+		log.WriteByte(' ')
 		if mr.Disruptive_ {
 			writeDisruptiveActionSpecificLog(log, mr)
 		} else {
@@ -307,15 +325,17 @@ func (mr MatchedRule) ErrorLog() string {
 
 	log := &strings.Builder{}
 
-	fmt.Fprintf(log, "[client %q] ", mr.ClientIPAddress_)
+	writeQuotedField(log, "[client ", mr.ClientIPAddress_)
+	log.WriteByte(' ')
 	if mr.Disruptive_ {
 		writeDisruptiveActionSpecificLog(log, mr)
 	} else {
 		log.WriteString("Coraza: Warning. ")
 	}
 	// Escape like the quoted fields so request data cannot end the line or forge a field.
-	quoted := strconv.Quote(msg)
-	log.WriteString(quoted[1 : len(quoted)-1])
+	var scratch [320]byte
+	quoted := strconv.AppendQuote(scratch[:0], msg)
+	log.Write(quoted[1 : len(quoted)-1])
 	log.WriteString(" ")
 	mr.writeDetails(log, matchData)
 

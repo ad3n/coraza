@@ -11,7 +11,6 @@ import (
 	"io/fs"
 	"os"
 	"regexp"
-	"strconv"
 	gosync "sync"
 	"sync/atomic"
 	"time"
@@ -28,6 +27,11 @@ import (
 
 var wafIDCounter atomic.Uint64
 
+type (
+	unconfiguredLogger      struct{ debuglog.Logger }
+	silentTransactionLogger struct{ debuglog.Logger }
+)
+
 // Default settings
 const (
 	// DefaultRequestBodyJsonDepthLimit is the default limit for the depth of JSON objects in the request body
@@ -40,7 +44,7 @@ const (
 	// with severity have been matched, aligning with ModSecurity behavior:
 	// - ModSec v2: apache2/msc_util.c highest_severity initialized to 255
 	// - ModSec v3: src/transaction.cc m_highestSeverity initialized to 255
-	defaultHighestSeverity = 255
+	defaultHighestSeverity = "255"
 )
 
 // WAF instance is used to store configurations and rules
@@ -232,7 +236,6 @@ func (w *WAF) newTransaction(opts Options) *Transaction {
 	tx := w.txPool.Get().(*Transaction)
 	tx.id = opts.ID
 	tx.context = opts.Context
-	tx.matchedRules = []types.MatchedRule{}
 	tx.interruption = nil
 	tx.detectionOnlyInterruption = nil
 	tx.Logdata = "" // Deprecated, this variable is not used. Logdata for each matched rule is stored in the MatchData field.
@@ -259,7 +262,11 @@ func (w *WAF) newTransaction(opts Options) *Transaction {
 	tx.Capture = false
 
 	tx.WAF = w
-	tx.debugLogger = w.Logger.With(debuglog.Str("tx_id", tx.id))
+	tx.debugLogger = w.Logger
+	if _, ok := w.Logger.(*unconfiguredLogger); !ok {
+		tx.debugLogger = w.Logger.With(debuglog.Str("tx_id", tx.id))
+	}
+
 	tx.Timestamp = time.Now().UnixNano()
 	tx.audit = false
 
@@ -307,7 +314,7 @@ func (w *WAF) newTransaction(opts Options) *Transaction {
 	tx.variables.resBodyProcessorError.Set("0")
 	tx.variables.requestBodyLength.Set("0")
 	tx.variables.duration.Set("0")
-	tx.variables.highestSeverity.Set(strconv.Itoa(defaultHighestSeverity))
+	tx.variables.highestSeverity.Set(defaultHighestSeverity)
 	tx.variables.uniqueID.Set(tx.id)
 	tx.setTimeVariables()
 
@@ -349,7 +356,7 @@ const _1gib = 1073741824
 
 // NewWAF creates a new WAF instance with default variables
 func NewWAF() *WAF {
-	logger := debuglog.Noop()
+	logger := &unconfiguredLogger{debuglog.Noop()}
 
 	logWriter, err := auditlog.GetWriter("serial")
 	if err != nil {

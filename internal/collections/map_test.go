@@ -372,7 +372,24 @@ func TestMapResetKeepsOrDropsTable(t *testing.T) {
 				}
 			}
 			before := reflect.ValueOf(c.data).Pointer()
+			keys, values := c.keys[:cap(c.keys)], c.singles
+
 			c.Reset()
+
+			if !tc.wantNew {
+				for _, key := range keys {
+					if key != "" {
+						t.Fatal("pooled key storage retains a previous key")
+					}
+				}
+
+				for _, value := range values {
+					if value != (keyValue{}) {
+						t.Fatal("pooled value storage retains a previous entry")
+					}
+				}
+			}
+
 			if changed := reflect.ValueOf(c.data).Pointer() != before; changed != tc.wantNew {
 				t.Errorf("table replaced = %v, want %v", changed, tc.wantNew)
 			}
@@ -382,6 +399,12 @@ func TestMapResetKeepsOrDropsTable(t *testing.T) {
 			c.Add("a", "b")
 			if c.Len() != 1 || c.TotalValues() != 1 {
 				t.Errorf("map not usable after Reset: len=%d total=%d", c.Len(), c.TotalValues())
+			}
+
+			c.Set("second", []string{"preserved"})
+			c.Add("a", "another")
+			if got, ok := c.GetFirst("second"); !ok || got != "preserved" {
+				t.Fatalf("appending to an earlier key overwrote its neighbor: %q", got)
 			}
 		})
 	}

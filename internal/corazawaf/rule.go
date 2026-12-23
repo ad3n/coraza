@@ -6,7 +6,6 @@ package corazawaf
 import (
 	"fmt"
 	"regexp"
-	"slices"
 	"strconv"
 	"sync"
 	"unsafe"
@@ -16,9 +15,19 @@ import (
 	"github.com/ad3n/coraza/v3/experimental/plugins/plugintypes"
 	"github.com/ad3n/coraza/v3/internal/corazarules"
 	utils "github.com/ad3n/coraza/v3/internal/strings"
+	"github.com/ad3n/coraza/v3/internal/transformations"
 	"github.com/ad3n/coraza/v3/types"
 	"github.com/ad3n/coraza/v3/types/variables"
 )
+
+type previousExpander interface {
+	ExpandWithPrevious(plugintypes.TransactionState, string, *utils.TextBlocks) string
+}
+
+type firstMatch struct {
+	list [1]types.MatchData
+	data corazarules.MatchData
+}
 
 // ruleActionParams is used as a wrapper to store the action name
 // and parameters, basically for logging purposes.
@@ -65,12 +74,6 @@ type ruleVariableException struct {
 // to get values from the transaction's variables
 // It supports xml, regex, exceptions and many more features
 type ruleVariableParams struct {
-	// If true, the count of results will be returned
-	Count bool
-
-	// The VARIABLE that will be requested
-	Variable variables.RuleVariable
-
 	// The key for the variable that is going to be requested
 	// If nil, KeyStr is going to be used
 	KeyRx *regexp.Regexp
@@ -81,6 +84,12 @@ type ruleVariableParams struct {
 
 	// A slice of key exceptions
 	Exceptions []ruleVariableException
+
+	// If true, the count of results will be returned
+	Count bool
+
+	// The VARIABLE that will be requested
+	Variable variables.RuleVariable
 
 	// The variable the rule was written with when Variable is one half of a split
 	// (multiphase build); matches are named after it. Unknown otherwise.
@@ -94,11 +103,6 @@ func (v ruleVariableParams) writtenVariable() variables.RuleVariable {
 		return v.SplitFrom
 	}
 	return v.Variable
-}
-
-type ruleTransformationParams struct {
-	// The transformation function to be used
-	Function plugintypes.Transformation
 }
 
 // Rule is used to test a Transaction against certain operators
@@ -116,7 +120,7 @@ type Rule struct {
 	// List of transformations to be evaluated
 	// In the future, transformations might be run by the
 	// action itself, not sure yet
-	transformations []ruleTransformationParams
+	transformations []transformations.Step
 
 	transformationsID int
 	// transformationPrefixIDs holds the chain ID at each step of the transformation chain.
@@ -209,7 +213,7 @@ func (r *Rule) Evaluate(phase types.RulePhase, tx plugintypes.TransactionState, 
 
 	logger := tx.DebugLogger()
 
-	if logger.Debug().IsEnabled() {
+	if _, silent := logger.(*silentTransactionLogger); !silent && logger.Debug().IsEnabled() {
 		if r.ID_ == noID {
 			logger = logger.With(debuglog.Str("rule_ref", fmt.Sprintf("%s#L%d", r.File_, r.Line_)))
 		} else {
@@ -220,6 +224,46 @@ func (r *Rule) Evaluate(phase types.RulePhase, tx plugintypes.TransactionState, 
 	r.doEvaluate(logger, phase, tx.(*Transaction), &collectiveMatchedValues, chainLevelZero, cache)
 }
 
+func (tx *Transaction) nextMatch(matches []types.MatchData, fields int) (*corazarules.MatchData, []types.MatchData) {
+	if len(matches) == 0 {
+		if tx.matchSlots == nil {
+			if tx.matches.singleFirst == nil {
+				tx.matches.singleFirst = new([1]firstMatch)
+			}
+			tx.matchSlots = tx.matches.singleFirst[:]
+		} else if len(tx.matchSlots) == 0 {
+			tx.matchSlots = tx.matches.first.next()[:]
+		}
+		first := &tx.matchSlots[0]
+		tx.matchSlots = tx.matchSlots[1:]
+		return &first.data, first.list[:0]
+	}
+
+	if len(matches) == 1 && cap(matches) == 1 {
+		matches = tx.growMatches(matches, min(max(fields, 2), 8))
+	}
+
+	if len(tx.matches.freeExtra) == 0 {
+		tx.matches.freeExtra = tx.matches.extra.next()[:]
+	}
+	data := &tx.matches.freeExtra[0]
+	tx.matches.freeExtra = tx.matches.freeExtra[1:]
+	return data, matches
+}
+
+// Clip the returned slice so appending a later chain link cannot consume
+// another result's storage.
+func (tx *Transaction) growMatches(matches []types.MatchData, size int) []types.MatchData {
+	var more []types.MatchData
+	if tx.matches.lists.used < len(tx.matches.lists.pages) {
+		more = tx.matches.lists.next()[:size:size]
+	} else {
+		more = make([]types.MatchData, size)
+	}
+	copy(more, matches)
+	return more[:len(matches)]
+}
+
 const noID = 0
 
 func (r *Rule) doEvaluate(logger debuglog.Logger, phase types.RulePhase, tx *Transaction, collectiveMatchedValues *multiphaseMatches, chainLevel int, cache map[transformationKey]transformationValue) []types.MatchData {
@@ -227,8 +271,11 @@ func (r *Rule) doEvaluate(logger debuglog.Logger, phase types.RulePhase, tx *Tra
 
 	var matchedValues []types.MatchData
 	// we log if we are the parent rule
-	logger.Debug().Msg("Evaluating rule")
-	defer logger.Debug().Msg("Finished rule evaluation")
+	_, silent := logger.(*silentTransactionLogger)
+	if !silent {
+		logger.Debug().Msg("Evaluating rule")
+		defer logger.Debug().Msg("Finished rule evaluation")
+	}
 
 	ruleCol := tx.variables.rule
 	ruleCol.SetIndex("id", 0, r.LogID())
@@ -247,14 +294,19 @@ func (r *Rule) doEvaluate(logger debuglog.Logger, phase types.RulePhase, tx *Tra
 	// SecMark and SecAction uses nil operator
 	if r.operator == nil {
 		logger.Debug().Msg("Forcing rule to match")
-		md := &corazarules.MatchData{}
+		if r.SecMark_ != "" && r.Chain == nil && len(r.actions) == 0 && r.Msg == nil && r.LogData == nil && chainLevel == chainLevelZero {
+			return nil
+		}
+
+		md, list := tx.nextMatch(nil, 1)
+		matchedValues = list
 		if chainLevel != chainLevelZero || r.MultiMatch {
 			// In order to support Msg and LogData for inner rules, we need to expand them now
 			if r.Msg != nil {
-				md.Message_ = corazarules.BoundLogText(r.Msg.Expand(tx))
+				md.Message_ = tx.expandLogText("msg", r.Msg)
 			}
 			if r.LogData != nil {
-				md.Data_ = corazarules.BoundLogText(r.LogData.Expand(tx))
+				md.Data_ = tx.expandLogText("logdata", r.LogData)
 			}
 		}
 		matchedValues = append(matchedValues, md)
@@ -278,35 +330,35 @@ func (r *Rule) doEvaluate(logger debuglog.Logger, phase types.RulePhase, tx *Tra
 				continue
 			}
 
-			// v is a copy, but its Exceptions still share the rule's backing
-			// array; clip it so the append below cannot write into that array.
-			v.Exceptions = slices.Clip(v.Exceptions)
-			for _, c := range ecol {
-				if c.Variable == v.writtenVariable() {
-					// TODO shall we check the pointer?
-					v.Exceptions = append(v.Exceptions, ruleVariableException{c.KeyStr, c.KeyRx})
-				}
-			}
-
-			fieldValues = tx.readRuleFieldValues(fieldValues, v)
+			fieldValues = tx.readRuleFieldValues(fieldValues, v, ecol)
 
 			vLog := logger
-			if logger.Debug().IsEnabled() {
-				vLog = logger.With(debuglog.Str("variable", v.Variable.Name()))
+			if !silent {
+				if logger.Debug().IsEnabled() {
+					vLog = logger.With(debuglog.Str("variable", v.Variable.Name()))
+				}
+				vLog.Debug().Msg("Expanding arguments for rule")
 			}
-			vLog.Debug().Msg("Expanding arguments for rule")
+			if len(fieldValues) == 0 {
+				continue
+			}
 
 			useCache := transformationCacheable(v)
-			args := make([]string, 1)
+			var blocks *utils.TextBlocks
+			if len(tx.matchedRules) >= matchBatchThreshold {
+				blocks = &tx.variables.transformText
+			}
+			var scratch [4]string
+			args := scratch[:1]
 			var errs []error
 			var argsLen int
 			for _, arg := range fieldValues {
 				switch {
 				case r.MultiMatch:
-					args, errs = r.executeTransformationsMultimatch(arg.Value)
+					args, errs = r.executeTransformationsMultimatch(args[:0], arg.Value, blocks)
 					argsLen = len(args)
 				case useCache:
-					args[0], errs = r.transformArgBudget(arg.Value, cache, &tx.variables.transformationCacheBytes)
+					args[0], errs = r.transformArgBudget(arg.Value, cache, &tx.variables.transformationCacheBytes, blocks)
 					argsLen = 1
 				default:
 					args[0], errs = r.executeTransformations(arg.Value)
@@ -324,15 +376,20 @@ func (r *Rule) doEvaluate(logger debuglog.Logger, phase types.RulePhase, tx *Tra
 
 				// args represents the transformed variables
 				for _, carg := range args[:argsLen] {
-					evalLog := vLog.
-						Debug().
-						Str("operator_function", r.operator.Function).
-						Str("operator_data", r.operator.Data).
-						Str("arg", carg)
+					var evalLog debuglog.Event
+					if !silent {
+						evalLog = vLog.
+							Debug().
+							Str("operator_function", r.operator.Function).
+							Str("operator_data", r.operator.Data).
+							Str("arg", carg)
+					}
 
 					match := r.executeOperator(carg, arg.Variable, tx)
 					if match {
-						mr := &corazarules.MatchData{
+						mr, list := tx.nextMatch(matchedValues, len(fieldValues))
+						matchedValues = list
+						*mr = corazarules.MatchData{
 							Variable_:   arg.Variable,
 							NameAs_:     v.SplitFrom,
 							Key_:        arg.Key,
@@ -350,10 +407,10 @@ func (r *Rule) doEvaluate(logger debuglog.Logger, phase types.RulePhase, tx *Tra
 						// log the matched data.
 						if chainLevel != chainLevelZero || !r.HasChain {
 							if r.Msg != nil {
-								mr.Message_ = corazarules.BoundLogText(r.Msg.Expand(tx))
+								mr.Message_ = tx.expandLogText("msg", r.Msg)
 							}
 							if r.LogData != nil {
-								mr.Data_ = corazarules.BoundLogText(r.LogData.Expand(tx))
+								mr.Data_ = tx.expandLogText("logdata", r.LogData)
 							}
 						}
 
@@ -382,15 +439,17 @@ func (r *Rule) doEvaluate(logger debuglog.Logger, phase types.RulePhase, tx *Tra
 							}
 							// Msg and LogData have to be expanded again because actions execution might have changed them
 							if r.Msg != nil {
-								mr.Message_ = corazarules.BoundLogText(r.Msg.Expand(tx))
+								mr.Message_ = tx.expandLogText("msg", r.Msg)
 							}
 							if r.LogData != nil {
-								mr.Data_ = corazarules.BoundLogText(r.LogData.Expand(tx))
+								mr.Data_ = tx.expandLogText("logdata", r.LogData)
 							}
 						}
 
-						evalLog.Msg("Evaluating operator: MATCH")
-					} else {
+						if !silent {
+							evalLog.Msg("Evaluating operator: MATCH")
+						}
+					} else if !silent {
 						evalLog.Msg("Evaluating operator: NO MATCH")
 					}
 				}
@@ -419,16 +478,22 @@ func (r *Rule) doEvaluate(logger debuglog.Logger, phase types.RulePhase, tx *Tra
 			}
 			chainLevel++
 
-			var nrLogger debuglog.Logger
-			if nr.ID_ == noID {
-				nrLogger = logger.With(debuglog.Str("chain_rule_ref", fmt.Sprintf("%s#L%d", nr.File_, nr.Line_)))
-			} else {
-				nrLogger = logger.With(debuglog.Int("chain_rule_id", nr.ID_))
+			nrLogger := logger
+			if !silent {
+				switch nr.ID_ {
+				case noID:
+					nrLogger = logger.With(debuglog.Str("chain_rule_ref", fmt.Sprintf("%s#L%d", nr.File_, nr.Line_)))
+				default:
+					nrLogger = logger.With(debuglog.Int("chain_rule_id", nr.ID_))
+				}
 			}
 
 			matchedChainValues := nr.doEvaluate(nrLogger, phase, tx, collectiveMatchedValues, chainLevel, cache)
 			if len(matchedChainValues) == 0 {
 				return matchedChainValues
+			}
+			if n := len(matchedValues) + len(matchedChainValues); n > cap(matchedValues) && n <= 8 {
+				matchedValues = tx.growMatches(matchedValues, 8)
 			}
 			matchedValues = append(matchedValues, matchedChainValues...)
 			nr = nr.Chain
@@ -438,10 +503,10 @@ func (r *Rule) doEvaluate(logger debuglog.Logger, phase types.RulePhase, tx *Tra
 		// matches and to rely on MATCHED_* variables updated by the chain, not just by the first rule.
 		if r.HasChain || r.operator == nil {
 			if r.Msg != nil {
-				matchedValues[0].(*corazarules.MatchData).Message_ = corazarules.BoundLogText(r.Msg.Expand(tx))
+				matchedValues[0].(*corazarules.MatchData).Message_ = tx.expandLogText("msg", r.Msg)
 			}
 			if r.LogData != nil {
-				matchedValues[0].(*corazarules.MatchData).Data_ = corazarules.BoundLogText(r.LogData.Expand(tx))
+				matchedValues[0].(*corazarules.MatchData).Data_ = tx.expandLogText("logdata", r.LogData)
 			}
 		}
 
@@ -498,13 +563,13 @@ const maxTransformationCacheBytes = 4 << 20
 // Callers skip it for variables that are not transformationCacheable.
 func (r *Rule) transformArg(arg string, cache map[transformationKey]transformationValue) (string, []error) {
 	var spent int
-	return r.transformArgBudget(arg, cache, &spent)
+	return r.transformArgBudget(arg, cache, &spent, nil)
 }
 
 // transformArgBudget is transformArg with a running count of cached bytes, shared by
 // a rule's arguments within a phase so a handful of large values cannot grow the
 // cache without bound.
-func (r *Rule) transformArgBudget(argValue string, cache map[transformationKey]transformationValue, spent *int) (string, []error) {
+func (r *Rule) transformArgBudget(argValue string, cache map[transformationKey]transformationValue, spent *int, blocks *utils.TextBlocks) (string, []error) {
 
 	if len(r.transformations) == 0 {
 		return argValue, nil
@@ -545,7 +610,7 @@ func (r *Rule) transformArgBudget(argValue string, cache map[transformationKey]t
 	// so later rules sharing a prefix can reuse our work.
 	prev := value
 	for i := startIdx; i < len(r.transformations); i++ {
-		v, _, err := r.transformations[i].Function(value)
+		v, _, err := r.transformations[i].Apply(value, blocks)
 		if err != nil {
 			errs = append(errs, err)
 		} else {
@@ -578,11 +643,27 @@ func (r *Rule) transformArgBudget(argValue string, cache map[transformationKey]t
 func (r *Rule) expandRuleMessages(tx *Transaction) {
 	ruleCol := tx.variables.rule
 	if r.Msg != nil {
-		ruleCol.SetIndex("msg", 0, corazarules.BoundLogText(r.Msg.Expand(tx)))
+		ruleCol.SetIndex("msg", 0, tx.expandLogText("msg", r.Msg))
 	}
 	if r.LogData != nil {
-		ruleCol.SetIndex("logdata", 0, corazarules.BoundLogText(r.LogData.Expand(tx)))
+		ruleCol.SetIndex("logdata", 0, tx.expandLogText("logdata", r.LogData))
 	}
+}
+
+// ExpandMacro shares short action results without applying the log text limit.
+func (tx *Transaction) ExpandMacro(expr macro.Macro) string {
+	if m, ok := expr.(previousExpander); ok {
+		return m.ExpandWithPrevious(tx, "", tx.textBlocks())
+	}
+	return expr.Expand(tx)
+}
+
+func (tx *Transaction) expandLogText(key string, expr macro.Macro) string {
+	if m, ok := expr.(previousExpander); ok {
+		previous, _ := tx.variables.rule.GetFirst(key)
+		return corazarules.BoundLogText(m.ExpandWithPrevious(tx, previous, tx.textBlocks()))
+	}
+	return corazarules.BoundLogText(expr.Expand(tx))
 }
 
 func (r *Rule) matchVariable(tx *Transaction, m *corazarules.MatchData) {
@@ -844,10 +925,14 @@ func transformationID(currentID int, transformationName string) int {
 // AddTransformation adds a transformation to the rule
 // it fails if the transformation cannot be found
 func (r *Rule) AddTransformation(name string, t plugintypes.Transformation) error {
-	if t == nil || name == "" {
+	return r.AddTransformationStep(name, transformations.Step{Function: t})
+}
+
+func (r *Rule) AddTransformationStep(name string, t transformations.Step) error {
+	if t.Function == nil || name == "" {
 		return fmt.Errorf("invalid transformation %q not found", name)
 	}
-	r.transformations = append(r.transformations, ruleTransformationParams{Function: t})
+	r.transformations = append(r.transformations, t)
 	r.transformationsID = transformationID(r.transformationsID, name)
 	r.transformationPrefixIDs = append(r.transformationPrefixIDs, r.transformationsID)
 	return nil
@@ -856,7 +941,7 @@ func (r *Rule) AddTransformation(name string, t plugintypes.Transformation) erro
 // ClearTransformations clears all the transformations
 // it is mostly used by the "none" transformation
 func (r *Rule) ClearTransformations() {
-	r.transformations = []ruleTransformationParams{}
+	r.transformations = []transformations.Step{}
 	r.transformationsID = 0
 	r.transformationPrefixIDs = nil
 }
@@ -892,23 +977,23 @@ func (r *Rule) executeOperator(data string, variable variables.RuleVariable, tx 
 	return
 }
 
-func (r *Rule) executeTransformationsMultimatch(value string) ([]string, []error) {
+func (r *Rule) executeTransformationsMultimatch(dst []string, value string, blocks *utils.TextBlocks) ([]string, []error) {
 	// The original value will be evaluated
-	res := []string{value}
+	dst = append(dst, value)
 	var errs []error
 	for _, t := range r.transformations {
-		transformedValue, changed, err := t.Function(value)
+		transformedValue, changed, err := t.Apply(value, blocks)
 		if err != nil {
 			errs = append(errs, err)
 			continue
 		}
 		// Every time a transformation generates a new value different from the previous one, the new value is collected to be evaluated
 		if changed {
-			res = append(res, transformedValue)
+			dst = append(dst, transformedValue)
 			value = transformedValue
 		}
 	}
-	return res, errs
+	return dst, errs
 }
 
 func (r *Rule) executeTransformations(value string) (string, []error) {

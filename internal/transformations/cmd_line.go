@@ -21,51 +21,60 @@ replacing all multiple spaces (including tab, newline, etc.) into one space
 transform all characters to lowercase
 */
 func cmdLine(data string) (string, bool, error) {
-	for i := 0; i < len(data); i++ {
-		if needsTransform(data[i]) {
-			transformed, changed := doCMDLine(data, i)
-			return transformed, changed, nil
-		}
+	pos := firstCMDChange(data)
+	if pos == len(data) {
+		return data, false, nil
 	}
-	return data, false, nil
+	res := doCMDLine(make([]byte, pos, len(data)), data, pos)
+	return strings.WrapUnsafe(res), true, nil
 }
 
-func doCMDLine(input string, pos int) (string, bool) {
-	// Some characters will be removed so the result is likely smaller than the input,
-	// but it shouldn't be much so preallocate to that anyways.
-	ret := make([]byte, pos, len(input))
-	copy(ret, input[:pos])
+func shortCmdLine(data string, blocks *strings.TextBlocks) (string, bool, error) {
+	pos := firstCMDChange(data)
+	if pos == len(data) {
+		return data, false, nil
+	}
+	var buf [256]byte
+	return blocks.Store(doCMDLine(buf[:pos], data, pos)), true, nil
+}
 
-	// changed tracks whether any byte was actually removed, replaced or lowercased.
-	changed := false
+// A single space, slash or parenthesis alone requires no output buffer.
+// Include the preceding space when a deletion could expose a slash or '('.
+func firstCMDChange(data string) int {
+	for i := 0; i < len(data); i++ {
+		if cmdCandidates[data[i]] {
+			if data[i] == ' ' {
+				if i+1 == len(data) {
+					break
+				}
+				next := data[i+1]
+				if next != '/' && next != '(' && !cmdCandidates[next] {
+					continue
+				}
+			}
+			return i
+		}
+	}
+	return len(data)
+}
+
+func doCMDLine(ret []byte, input string, pos int) []byte {
+	copy(ret, input[:pos])
 	space := false
 	for i := pos; i < len(input); i++ {
 		a := input[i]
 		switch a {
 		case '"', '\'', '\\', '^':
-			// remove some characters
-			changed = true
+			continue
 		case ' ', ',', ';', '\t', '\r', '\n':
-			/* replace some characters to space (only one) */
-			switch {
-			case !space:
-				// A non-space delimiter turned into a space is a change; a space
-				// left as a space is not.
-				if a != ' ' {
-					changed = true
-				}
-
+			if !space {
 				ret = append(ret, ' ')
 				space = true
-			default:
-				// Collapsing consecutive delimiters drops this character.
-				changed = true
 			}
 		case '/', '(':
 			/* remove space before / or ( */
 			if space {
 				ret = ret[:len(ret)-1]
-				changed = true
 			}
 
 			space = false
@@ -75,7 +84,6 @@ func doCMDLine(input string, pos int) (string, bool) {
 			// Copied from unicode.ToLower
 			if 'A' <= a && a <= 'Z' {
 				a += 'a' - 'A'
-				changed = true
 			}
 
 			ret = append(ret, a)
@@ -83,20 +91,16 @@ func doCMDLine(input string, pos int) (string, bool) {
 		}
 	}
 
-	return strings.WrapUnsafe(ret), changed
+	return ret
 }
 
-// needsTransform only reports that a candidate character is present,
-// not that the value actually changes (e.g. a '/' or '(' not preceded
-// by a space is a no-op). doCMDLine has to return the changed flag.
-func needsTransform(c byte) bool {
-	if c >= 'A' && c <= 'Z' {
-		return true
+var cmdCandidates = func() [256]bool {
+	var table [256]bool
+	for c := byte('A'); c <= 'Z'; c++ {
+		table[c] = true
 	}
-	switch c {
-	case '"', '\'', '\\', '^', ' ', ',', ';', '\t', '\r', '\n', '/', '(':
-		return true
-	default:
-		return false
+	for _, c := range []byte{'"', '\'', '\\', '^', ' ', ',', ';', '\t', '\r', '\n'} {
+		table[c] = true
 	}
-}
+	return table
+}()

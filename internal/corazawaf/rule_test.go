@@ -631,7 +631,7 @@ func TestExecuteTransformationsMultiMatch(t *testing.T) {
 	rule := NewRule()
 	_ = rule.AddTransformation("AppendA", transformationAppendA)
 	_ = rule.AddTransformation("AppendB", transformationAppendB)
-	transformedInput, error := rule.executeTransformationsMultimatch("input")
+	transformedInput, error := rule.executeTransformationsMultimatch(nil, "input", nil)
 	if error != nil {
 		t.Fatalf("Unexecpted errors executing transformations: %v", error)
 	}
@@ -653,7 +653,7 @@ func TestExecuteTransformationsMultiMatchReturnsMultipleErrors(t *testing.T) {
 	rule := NewRule()
 	_ = rule.AddTransformation("A", transformationErrorA)
 	_ = rule.AddTransformation("B", transformationErrorB)
-	_, error := rule.executeTransformationsMultimatch("arg")
+	_, error := rule.executeTransformationsMultimatch(nil, "arg", nil)
 	if len(error) != 2 {
 		t.Fatalf("Expected 2 errors executing transformations that returns errors, got %d", len(error))
 	}

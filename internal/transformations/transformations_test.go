@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	utils "github.com/ad3n/coraza/v3/internal/strings"
 	"github.com/ad3n/gjson"
 )
 
@@ -51,14 +52,21 @@ func TestTransformations(t *testing.T) {
 				if strings.Contains(data.Output, `\x`) {
 					data.Output, _ = strconv.Unquote(`"` + data.Output + `"`)
 				}
-				trans, err := GetTransformation(data.Name)
+				step, err := Lookup(data.Name)
 				if err != nil {
 					// Cannot use t.Skip for TinyGo support
 					return
 				}
-				out, changed, err := trans(data.Input)
+				out, changed, err := step.Function(data.Input)
 				if err != nil {
 					t.Error(err)
+				}
+				if step.short != nil {
+					var blocks utils.TextBlocks
+					got, modified, err := step.Apply(data.Input, &blocks)
+					if err != nil || got != out || modified != changed {
+						t.Fatalf("short output (%q, %t, %v) differs from (%q, %t)", got, modified, err, out, changed)
+					}
 				}
 				if data.Name == "removeCommentsChar" && changed != (data.Input != data.Output) {
 					t.Errorf("unexpected changed flag: %t", changed)

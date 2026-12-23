@@ -167,3 +167,73 @@ func ToLower(s string) string {
 func TrimASCIISpace(s string) string {
 	return strings.Trim(s, " \t\n\v\f\r")
 }
+
+// TextBlocks groups short immutable results from a single transaction.
+// Previously returned strings remain valid after Reset. Never copy a
+// non-empty TextBlocks or write to a previously published prefix.
+type TextBlocks struct {
+	buf strings.Builder
+}
+
+func (b *TextBlocks) Join(parts ...string) string {
+	n := 0
+	for _, part := range parts {
+		if len(part) > 256-n {
+			return strings.Join(parts, "")
+		}
+		n += len(part)
+	}
+	start := b.reserve(n)
+	for _, part := range parts {
+		b.buf.WriteString(part)
+	}
+	return b.buf.String()[start:]
+}
+
+// Lower uses the same case folding as ToLower, including for invalid UTF-8.
+func (b *TextBlocks) Lower(s string) string {
+	if len(s) > 256 {
+		return ToLower(s)
+	}
+	var buf [256]byte
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 128 {
+			return ToLower(s)
+		}
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		buf[i] = c
+	}
+	start := b.reserve(len(s))
+	b.buf.Write(buf[:len(s)])
+	return b.buf.String()[start:]
+}
+
+func (b *TextBlocks) reserve(n int) int {
+	if b.buf.Cap()-b.buf.Len() < n {
+		b.buf.Reset()
+		b.buf.Grow(1024)
+	}
+	return b.buf.Len()
+}
+
+func (b *TextBlocks) Reset() {
+	b.buf.Reset()
+}
+
+func (b *TextBlocks) Len() int { return b.buf.Len() }
+
+// Store copies a short scratch result into the current immutable block.
+func (b *TextBlocks) Store(data []byte) string {
+	if len(data) == 0 {
+		return ""
+	}
+	if len(data) > 256 {
+		return string(data)
+	}
+	start := b.reserve(len(data))
+	b.buf.Write(data)
+	return b.buf.String()[start:]
+}

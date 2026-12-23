@@ -34,11 +34,11 @@ func (a *tFn) Init(r plugintypes.RuleMetadata, data string) error {
 		return nil
 	}
 
-	tt, err := transformations.GetTransformation(data)
+	tt, err := transformations.Lookup(data)
 	if err != nil {
 		return err
 	}
-	return r.(*corazawaf.Rule).AddTransformation(data, tt)
+	return r.(*corazawaf.Rule).AddTransformationStep(data, tt)
 }
 
 func (a *tFn) Evaluate(_ plugintypes.RuleMetadata, _ plugintypes.TransactionState) {}

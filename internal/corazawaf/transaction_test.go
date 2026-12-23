@@ -24,6 +24,7 @@ import (
 	"github.com/ad3n/coraza/v3/experimental/plugins/macro"
 	"github.com/ad3n/coraza/v3/experimental/plugins/plugintypes"
 	"github.com/ad3n/coraza/v3/internal/collections"
+
 	"github.com/ad3n/coraza/v3/internal/corazarules"
 	"github.com/ad3n/coraza/v3/internal/environment"
 	"github.com/ad3n/coraza/v3/internal/operators"
@@ -1321,7 +1322,7 @@ func TestRelevantAuditLogging(t *testing.T) {
 // Transaction: when it does, make sure the field is reset on pool reuse, then
 // update wantFields.
 func TestTransactionFieldCount(t *testing.T) {
-	const wantFields = 37
+	const wantFields = 44
 	if got := reflect.TypeFor[Transaction]().NumField(); got != wantFields {
 		t.Fatalf("Transaction has %d fields, want %d. If you added a field, make sure it "+
 			"is reset on pool reuse in newTransaction() (or Close()), then update wantFields.", got, wantFields)
@@ -1697,11 +1698,25 @@ func TestTxVariablesExceptions(t *testing.T) {
 func TestTransactionSyncPool(t *testing.T) {
 	waf := NewWAF()
 	tx := waf.NewTransaction()
-	tx.matchedRules = append(tx.matchedRules, &corazarules.MatchedRule{
-		Rule_: &corazarules.RuleMetadata{
-			ID_: 1234,
-		},
-	})
+	rule := NewRule()
+	rule.ID_ = 1234
+	// The callback may retain results even if MatchedRules is never called.
+	var callbackMatch types.MatchedRule
+	waf.ErrorLogCb = func(m types.MatchedRule) { callbackMatch = m }
+	rule.Log = true
+	data, list := tx.nextMatch(nil, 1)
+	data.Value_ = "retained"
+	tx.MatchRule(rule, append(list, data))
+	if err := tx.Close(); err != nil {
+		t.Fatal(err)
+	}
+	waf.ErrorLogCb = nil
+	tx = waf.NewTransaction()
+	for i := range 15 {
+		data, list := tx.nextMatch(nil, 1)
+		data.Value_ = strconv.Itoa(i)
+		tx.MatchRule(rule, append(list, data))
+	}
 
 	type requestContextKey struct{}
 
@@ -1710,22 +1725,45 @@ func TestTransactionSyncPool(t *testing.T) {
 	fieldStorage := []collections.FieldValue{{Variable: variables.RequestBody, Value: "request contents"}}
 	tx.ruleFieldValues = fieldStorage[:0]
 	tx.stopWatches[types.PhaseRequestHeaders] = 1
+	tx.matchVariable(&corazarules.MatchData{Variable_: variables.Args, Key_: "request-key", Value_: "request-value"})
+	tx.RemoveRuleTargetByID(1, variables.RequestHeaders, "X-Test", nil)
+	tx.foldedKey("X-Test")
+	retainedText := tx.matchText.Join("X-", "Test")
 	retainedMatches := tx.MatchedRules()
+	var logs bytes.Buffer
+	id := tx.id
+	tx.SetDebugLogLevel(debuglog.LevelDebug)
+	logger := tx.DebugLogger().WithOutput(&logs)
 
 	for i := range 1000 {
 		if err := tx.Close(); err != nil {
 			t.Fatal(err)
 		}
 
-		if tx.context != nil || len(tx.transformationCache) != 0 || len(tx.matchedRules) != 0 {
-			t.Fatal("closed transaction retains request context, transformation cache or matched rules")
+		if tx.id != "" || tx.context != nil || len(tx.transformationCache) != 0 || len(tx.matchedRules) != 0 {
+			t.Fatal("closed transaction retains ID, request context, transformation cache or matched rules")
+		}
+
+		if retainedText != "X-Test" || tx.matchText.Len() != 0 || tx.matchSlots != nil || tx.ruleSlots != nil {
+			t.Fatal("closed transaction mutated retained text or retained match storage")
+		}
+
+		if len(tx.ruleRemoveTargetByID) != 0 || len(tx.targetSlots) != 0 || tx.nextFolded != 0 || tx.foldedKeys[0].original != "" {
+			t.Fatal("closed transaction retains exclusions or folded keys")
+		}
+
+		if tx.variables.matchNames != (collections.MatchNameCache{}) {
+			t.Fatal("closed transaction retains matched names")
 		}
 
 		if fieldStorage[0] != (collections.FieldValue{}) || len(tx.stopWatches) != 0 {
 			t.Fatal("closed transaction retains field values or phase timings")
 		}
 
-		if len(retainedMatches) != 1 || retainedMatches[0] == nil {
+		if callbackMatch == nil || callbackMatch.MatchedDatas()[0].Value() != "retained" {
+			t.Fatal("transaction reuse mutated the error callback's match")
+		}
+		if len(retainedMatches) != 15 || retainedMatches[4].MatchedDatas()[0].Value() != "4" || retainedMatches[14].MatchedDatas()[0].Value() != "14" {
 			t.Fatal("closing the transaction mutated retained match results")
 		}
 
@@ -1734,14 +1772,29 @@ func TestTransactionSyncPool(t *testing.T) {
 		}
 
 		tx = waf.NewTransaction()
+		if tx.variables.timeEpoch.Get() != strconv.FormatInt(tx.Timestamp/int64(time.Second), 10) || tx.variables.time.Get() != time.Unix(0, tx.Timestamp).Format(time.TimeOnly) {
+			t.Fatal("pooled transaction has stale time variables")
+		}
+
 		if len(tx.matchedRules) != 0 {
 			t.Fatalf("failed to sync transaction pool, %d rules found after %d attempts", len(tx.matchedRules), i+1)
 			return
 		}
+		data, list := tx.nextMatch(nil, 1)
+		if *data != (corazarules.MatchData{}) {
+			t.Fatal("reused match retains data from a previous transaction")
+		}
+		data.Value_ = "private"
+		tx.MatchRule(rule, append(list, data))
 	}
 
 	if err := tx.Close(); err != nil {
 		t.Fatal(err)
+	}
+
+	logger.Debug().Msg("retained logger")
+	if !strings.Contains(logs.String(), id) {
+		t.Fatalf("retained logger lost its transaction ID: %s", logs.String())
 	}
 }
 
@@ -2003,11 +2056,11 @@ func BenchmarkTxGetField(b *testing.B) {
 func BenchmarkRuleFieldSnapshot(b *testing.B) {
 	tx := makeTransaction(b)
 	rv := ruleVariableParams{Variable: variables.Args}
-	values := tx.readRuleFieldValues(nil, rv)
+	values := tx.readRuleFieldValues(nil, rv, nil)
 	b.ReportAllocs()
 
 	for b.Loop() {
-		values = tx.readRuleFieldValues(values, rv)
+		values = tx.readRuleFieldValues(values, rv, nil)
 	}
 
 	if err := tx.Close(); err != nil {

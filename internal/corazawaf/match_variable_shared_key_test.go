@@ -46,6 +46,7 @@ func TestMatchVariableNamesUnchanged(t *testing.T) {
 		{variables.Args, "ab", "ARGS:ab"},
 		// ARGS can be selected, so an empty key still keeps the colon (pr 185).
 		{variables.Args, "", "ARGS:"},
+		{variables.Args, "Ab", "ARGS:Ab"},
 		{variables.RequestHeaders, "ab", "REQUEST_HEADERS:ab"},
 		{variables.Args, "ab", "ARGS:ab"},
 	}
@@ -55,6 +56,10 @@ func TestMatchVariableNamesUnchanged(t *testing.T) {
 			t.Fatalf("MATCHED_VAR_NAME: got %q, want %q", got, s.exp)
 		}
 	}
+	if got := len(tx.variables.matchedVars.Get("args:AB")); got != 3 {
+		t.Fatalf("MATCHED_VARS args:AB: got %d, want 3", got)
+	}
+
 	if got := len(tx.variables.matchedVars.Get("ARGS:a")); got != 2 {
 		t.Fatalf("MATCHED_VARS ARGS:a: got %d, want 2", got)
 	}

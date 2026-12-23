@@ -79,7 +79,7 @@ func newPMFromFile(options plugintypes.OperatorOptions) (plugintypes.Operator, e
 	// root filesystems (GHSA-wc2q-x24m-8c5f).
 	m, _ := memoizeDo(options.Memoizer, memoizeKey("pmFromFile", lines...), func() (any, error) { return builder.Build(lines), nil })
 
-	return &pm{matcher: m.(ahocorasick.AhoCorasick), minLen: minPatternLen(lines)}, nil
+	return newPhraseMatcher(m.(ahocorasick.AhoCorasick), lines), nil
 }
 
 func init() {

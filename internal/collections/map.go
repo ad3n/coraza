@@ -5,6 +5,7 @@ package collections
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 	"unsafe"
 
@@ -15,37 +16,43 @@ import (
 	"github.com/ad3n/coraza/v3/types/variables"
 )
 
+type MatchNameCache struct {
+	entries [8]struct{ name, folded string }
+	next    uint8
+}
+
 // Map is a default collection.Map.
 type Map struct {
-	isCaseSensitive bool
-	data            map[string][]keyValue
-	variable        variables.RuleVariable
+	data map[string][]keyValue
+	// appends holds the buffers of values extended by Append, by key.
+	appends map[string]*appendBuf
+	// aliases holds extra names for the same values. Key lookups and name
+	// listings see them; FindAll, sizes and limits do not.
+	aliases map[string][]keyValue
+	// lastKey and lastLower remember the previous Add key, as given and as stored,
+	// so a repeated key is not lower-cased or looked up again.
+	lastKey, lastLower string
+	// keys lists the keys of data in first-insertion order, so output is deterministic.
+	keys    []string
+	singles []keyValue
 	// totalValues tracks TotalValues incrementally so it stays O(1) to read;
 	// summing len(values) across every key on each call made checkArgumentLimit
 	// (called once per Add) quadratic in the number of distinct keys.
 	totalValues int
 	// maxLen is the most keys Remove saw since the last Reset; deleting keys does not shrink the table.
 	maxLen int
-	// appends holds the buffers of values extended by Append, by key.
-	appends map[string]*appendBuf
-	// aliases holds extra names for the same values. Key lookups and name
-	// listings see them; FindAll, sizes and limits do not.
-	aliases map[string][]keyValue
-	// keys lists the keys of data in first-insertion order, so output is deterministic.
-	keys []string
 	// totalSize tracks the summed len(key)+len(value) of every stored value
 	// incrementally, so SizeCollection (ARGS_COMBINED_SIZE) reads it in O(1)
 	// instead of walking every argument on each macro expansion.
-	totalSize int
-	// lastKey and lastLower remember the previous Add key, as given and as stored,
-	// so a repeated key is not lower-cased or looked up again.
-	lastKey, lastLower string
+	totalSize       int
+	isCaseSensitive bool
+	variable        variables.RuleVariable
 }
 
 // appendBuf is a value being extended; last is the string it last stored.
 type appendBuf struct {
-	b    strings.Builder
 	last string
+	b    strings.Builder
 }
 
 var _ collection.Map = &Map{}
@@ -91,14 +98,44 @@ func (c *Map) GetFirst(key string) (string, bool) {
 	if len(c.data) == 0 {
 		return "", false
 	}
-	if !c.isCaseSensitive {
-		key = utils.ToLower(key)
-	}
-	values := c.data[key]
+	values := c.lookupFirstKey(key)
 	if len(values) == 0 {
 		return "", false
 	}
 	return values[0].value, true
+}
+
+// Map lookup does not retain the key. Fold short ASCII names on the stack
+// while preserving ToLower's handling of Unicode and invalid UTF-8.
+func (c *Map) lookupFirstKey(key string) []keyValue {
+	if c.isCaseSensitive {
+		return c.data[key]
+	}
+	for i := 0; i < len(key); i++ {
+		if key[i] >= 128 {
+			return c.data[utils.ToLower(key)]
+		}
+		if key[i] < 'A' || key[i] > 'Z' {
+			continue
+		}
+		var folded [128]byte
+		if len(key) > len(folded) {
+			return c.data[utils.ToLower(key)]
+		}
+		copy(folded[:], key[:i])
+		for ; i < len(key); i++ {
+			ch := key[i]
+			if ch >= 128 {
+				return c.data[utils.ToLower(key)]
+			}
+			if ch >= 'A' && ch <= 'Z' {
+				ch += 'a' - 'A'
+			}
+			folded[i] = ch
+		}
+		return c.data[string(folded[:len(key)])]
+	}
+	return c.data[key]
 }
 
 // First returns the first value in insertion order, without copying the others.
@@ -231,6 +268,16 @@ func (c *Map) Copy() *Map {
 	return cp
 }
 
+func (c *Map) single(value keyValue) []keyValue {
+	i := len(c.singles)
+	if i >= maxRetainedKeys {
+		return []keyValue{value}
+	}
+
+	c.singles = append(c.singles, value)
+	return c.singles[i : i+1 : i+1]
+}
+
 // Add adds a new key-value pair to the map.
 func (c *Map) Add(key string, value string) {
 	aVal := keyValue{key: key, value: value}
@@ -244,8 +291,71 @@ func (c *Map) Add(key string, value string) {
 		c.addKey(stored)
 		c.lastKey, c.lastLower = key, stored
 	}
-	key = c.lastLower
-	c.data[key] = append(c.data[key], aVal)
+	c.addValue(c.lastLower, aVal)
+}
+
+// AddMatch folds a keyless matched variable name into transaction storage.
+func (c *NamedCollection) AddMatch(name, value string, blocks *utils.TextBlocks) {
+	if blocks == nil || name == c.lastKey || c.isCaseSensitive {
+		c.Add(name, value)
+		return
+	}
+	c.lastKey, c.lastLower = name, blocks.Lower(name)
+	c.addKey(c.lastLower)
+	c.addValue(c.lastLower, keyValue{key: name, value: value})
+}
+
+func sameMatchName(name, variable, key string) bool {
+	return len(name) == len(variable)+1+len(key) && name[len(variable)] == ':' && name[:len(variable)] == variable && name[len(variable)+1:] == key
+}
+
+func (names *MatchNameCache) AddTo(c *NamedCollection, variable, key, value, previous string, blocks *utils.TextBlocks) string {
+	if len(key) > 128 {
+		if !sameMatchName(previous, variable, key) {
+			previous = variable + ":" + key
+		}
+
+		c.Add(previous, value)
+		return previous
+	}
+
+	for i := range names.entries {
+		entry := &names.entries[i]
+		if sameMatchName(entry.name, variable, key) {
+			c.addKey(entry.folded)
+			c.addValue(entry.folded, keyValue{key: entry.name, value: value})
+			return entry.name
+		}
+	}
+
+	entry := &names.entries[names.next]
+	names.next = (names.next + 1) % uint8(len(names.entries))
+	if blocks == nil {
+		entry.name = variable + ":" + key
+		c.Add(entry.name, value)
+		entry.folded = c.lastLower
+		return entry.name
+	}
+
+	entry.name = blocks.Join(variable, ":", key)
+	entry.folded = entry.name
+	if !c.isCaseSensitive {
+		entry.folded = blocks.Lower(entry.name)
+	}
+	c.addKey(entry.folded)
+	c.addValue(entry.folded, keyValue{key: entry.name, value: value})
+	return entry.name
+}
+
+func (c *Map) addValue(key string, aVal keyValue) {
+	values := c.data[key]
+	switch {
+	case cap(values) == 0:
+		c.data[key] = c.single(aVal)
+	default:
+		c.data[key] = append(values, aVal)
+	}
+
 	c.totalValues++
 	c.totalSize += len(aVal.key) + len(aVal.value)
 }
@@ -292,11 +402,15 @@ func (c *Map) Set(key string, values []string) {
 	for _, old := range dataSlice {
 		c.totalSize -= len(old.key) + len(old.value)
 	}
-	if !exists || cap(dataSlice) < len(values) {
+	switch {
+	case cap(dataSlice) >= len(values):
+		dataSlice = dataSlice[:len(values)]
+	case len(values) == 1:
+		dataSlice = c.single(keyValue{})
+	default:
 		dataSlice = make([]keyValue, len(values))
-	} else {
-		dataSlice = dataSlice[:len(values)] // Reuse existing slice with the same length
 	}
+
 	for i, v := range values {
 		dataSlice[i] = keyValue{key: originalKey, value: v}
 	}
@@ -345,7 +459,7 @@ func (c *Map) SetIndex(key string, index int, value string) {
 	switch {
 	case len(values) == 0:
 		c.addKey(key)
-		c.data[key] = []keyValue{av}
+		c.data[key] = c.single(av)
 		c.totalValues++
 		c.totalSize += len(av.key) + len(av.value)
 	case len(values) <= index:
@@ -353,9 +467,9 @@ func (c *Map) SetIndex(key string, index int, value string) {
 		c.totalValues++
 		c.totalSize += len(av.key) + len(av.value)
 	default:
-		old := c.data[key][index]
+		old := values[index]
 		c.totalSize += len(av.key) + len(av.value) - len(old.key) - len(old.value)
-		c.data[key][index] = av
+		values[index] = av
 	}
 }
 
@@ -380,7 +494,7 @@ func (c *Map) Remove(key string) {
 	c.lastKey, c.lastLower = "", ""
 	for i, k := range c.keys {
 		if k == key {
-			c.keys = append(c.keys[:i], c.keys[i+1:]...)
+			c.keys = slices.Delete(c.keys, i, i+1)
 			break
 		}
 	}
@@ -413,7 +527,16 @@ func (c *Map) Reset() {
 	}
 	c.maxLen = 0
 	clear(c.aliases)
-	c.keys = c.keys[:0]
+	switch {
+	case cap(c.keys) > maxRetainedKeys:
+		c.keys = nil
+	default:
+		clear(c.keys)
+		c.keys = c.keys[:0]
+	}
+
+	clear(c.singles)
+	c.singles = c.singles[:0]
 	c.totalValues = 0
 	clear(c.appends)
 	c.totalSize = 0

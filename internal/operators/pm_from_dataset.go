@@ -66,7 +66,7 @@ func newPMFromDataset(options plugintypes.OperatorOptions) (plugintypes.Operator
 	// different entries (GHSA-wc2q-x24m-8c5f).
 	m, _ := memoizeDo(options.Memoizer, memoizeKey("pmFromDataset", phrases...), func() (any, error) { return builder.Build(phrases), nil })
 
-	return &pm{matcher: m.(ahocorasick.AhoCorasick), minLen: minPatternLen(phrases)}, nil
+	return newPhraseMatcher(m.(ahocorasick.AhoCorasick), phrases), nil
 }
 
 func init() {

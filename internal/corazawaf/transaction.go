@@ -37,6 +37,82 @@ import (
 	"github.com/ad3n/coraza/v3/types/variables"
 )
 
+type timeSnapshot struct {
+	location                                *time.Location
+	epoch, clock, year, month, day, weekday string
+	second                                  int64
+}
+
+// matchPages keeps fixed-size batches at stable addresses. A large rule
+// set may need more pages, but a pooled transaction retains at most 16.
+type matchPages[T any] struct {
+	pages [16]*T
+	used  int
+}
+
+func (p *matchPages[T]) next() *T {
+	if p.used == len(p.pages) {
+		return new(T)
+	}
+	slot := &p.pages[p.used]
+	p.used++
+	if *slot == nil {
+		*slot = new(T)
+	}
+	return *slot
+}
+
+func (p *matchPages[T]) reset() {
+	var zero T
+	for _, page := range p.pages[:p.used] {
+		*page = zero
+	}
+	p.used = 0
+}
+
+type matchStorage struct {
+	// Avoid allocating a whole batch for a transaction with one match.
+	singleFirst *[1]firstMatch
+	singleRule  *[1]corazarules.MatchedRule
+	first       matchPages[[9]firstMatch]
+	rules       matchPages[[6]corazarules.MatchedRule]
+	extra       matchPages[[6]corazarules.MatchData]
+	lists       matchPages[[8]types.MatchData]
+	freeExtra   []corazarules.MatchData
+	published   bool
+}
+
+// Callbacks and MatchedRules can retain any part of the result, including
+// the slice itself. Never clear or reuse its backing storage after publication.
+func (tx *Transaction) resetMatches() {
+	if tx.matchSlots == nil && tx.ruleSlots == nil && len(tx.matchedRules) == 0 {
+		return
+	}
+	s := &tx.matches
+	if s.published {
+		*s = matchStorage{}
+		tx.matchedRules = nil
+		return
+	}
+	if s.singleFirst != nil {
+		clear(s.singleFirst[:])
+	}
+	if s.singleRule != nil {
+		clear(s.singleRule[:])
+	}
+	s.first.reset()
+	s.rules.reset()
+	s.extra.reset()
+	s.lists.reset()
+	s.freeExtra = nil
+	if cap(tx.matchedRules) > 256 {
+		tx.matchedRules = nil
+	} else {
+		clear(tx.matchedRules)
+		tx.matchedRules = tx.matchedRules[:0]
+	}
+}
+
 // Transaction is created from a WAF instance to handle web requests and responses,
 // it contains a copy of most WAF configurations that can be safely changed.
 // Transactions are used to store all data like URLs, request and response
@@ -46,6 +122,13 @@ import (
 // thread safe
 type Transaction struct {
 	ruleFieldValues []collections.FieldValue
+	matches         matchStorage
+	matchText       stringsutil.TextBlocks
+	matchSlots      []firstMatch
+	ruleSlots       []corazarules.MatchedRule
+	targetSlots     []ruleVariableParams
+	foldedKeys      [8]struct{ original, lower string }
+	nextFolded      uint8
 	// Transaction ID
 	id string
 
@@ -401,11 +484,15 @@ func (tx *Transaction) Allow(allowType corazatypes.AllowType) {
 }
 
 func (tx *Transaction) DebugLogger() debuglog.Logger {
+	if _, ok := tx.debugLogger.(*unconfiguredLogger); ok {
+		tx.debugLogger = &silentTransactionLogger{tx.debugLogger.With(debuglog.Str("tx_id", tx.id))}
+	}
+
 	return tx.debugLogger
 }
 
 func (tx *Transaction) SetDebugLogLevel(lvl debuglog.Level) {
-	tx.debugLogger = tx.debugLogger.WithLevel(lvl)
+	tx.debugLogger = tx.DebugLogger().WithLevel(lvl)
 }
 
 func (tx *Transaction) ResponseBodyReader() (io.Reader, error) {
@@ -624,6 +711,16 @@ func (tx *Transaction) ParseRequestReader(data io.Reader) (*types.Interruption, 
 	return tx.ProcessRequestBody()
 }
 
+// Keep small rule sets on the individual allocation path.
+const matchBatchThreshold = 4
+
+func (tx *Transaction) textBlocks() *stringsutil.TextBlocks {
+	if len(tx.matchedRules) < matchBatchThreshold {
+		return nil
+	}
+	return &tx.matchText
+}
+
 // matchVariable creates MATCHED_* variables required by chains and macro expansions
 // MATCHED_VARS, MATCHED_VAR, MATCHED_VAR_NAME, MATCHED_VARS_NAMES
 func (tx *Transaction) matchVariable(match *corazarules.MatchData) {
@@ -636,28 +733,17 @@ func (tx *Transaction) matchVariable(match *corazarules.MatchData) {
 	// Only a keyless variable and the count of a collection have no colon.
 	hasColon := match.Key_ != "" || (named.CanBeSelected() && !match.Count_)
 
-	// Array of values
-	matchedVars := tx.variables.matchedVars
-	// Last key
-	matchedVarName := tx.variables.matchedVarName
-
+	v := &tx.variables
 	varName := name
-	if hasColon {
-		// Reuse the previous name when it is the same variable and key, so
-		// many matches of one long key do not each keep their own copy.
-		if prev := matchedVarName.Get(); len(prev) == len(name)+1+len(match.Key_) &&
-			prev[:len(name)] == name && prev[len(name)] == ':' && prev[len(name)+1:] == match.Key_ {
-			varName = prev
-		} else {
-			varName = name + ":" + match.Key_
-		}
+	switch {
+	case hasColon:
+		varName = v.matchNames.AddTo(v.matchedVars, name, match.Key_, match.Value_, v.matchedVarName.Get(), tx.textBlocks())
+	default:
+		v.matchedVars.AddMatch(name, match.Value_, tx.textBlocks())
 	}
-	matchedVarName.Reset()
 
-	matchedVars.Add(varName, match.Value_)
-	tx.variables.matchedVar.Set(match.Value_)
-
-	matchedVarName.Set(varName)
+	v.matchedVar.Set(match.Value_)
+	v.matchedVarName.Set(varName)
 }
 
 // MatchRule Matches a rule to be logged
@@ -680,7 +766,17 @@ func (tx *Transaction) MatchRule(r *Rule, mds []types.MatchData) {
 		}
 	}
 
-	mr := &corazarules.MatchedRule{
+	if tx.ruleSlots == nil {
+		if tx.matches.singleRule == nil {
+			tx.matches.singleRule = new([1]corazarules.MatchedRule)
+		}
+		tx.ruleSlots = tx.matches.singleRule[:]
+	} else if len(tx.ruleSlots) == 0 {
+		tx.ruleSlots = tx.matches.rules.next()[:]
+	}
+	mr := &tx.ruleSlots[0]
+	tx.ruleSlots = tx.ruleSlots[1:]
+	*mr = corazarules.MatchedRule{
 		URI_:             tx.variables.requestURI.Get(),
 		TransactionID_:   tx.id,
 		ServerIPAddress_: tx.variables.serverAddr.Get(),
@@ -718,6 +814,7 @@ func (tx *Transaction) MatchRule(r *Rule, mds []types.MatchData) {
 
 	tx.matchedRules = append(tx.matchedRules, mr)
 	if tx.WAF.ErrorLogCb != nil && r.Log {
+		tx.matches.published = true
 		tx.WAF.ErrorLogCb(mr)
 	}
 }
@@ -746,119 +843,153 @@ func (tx *Transaction) resetRuleFieldValues() {
 	clear(tx.ruleFieldValues[:cap(tx.ruleFieldValues)])
 }
 
-func (tx *Transaction) readRuleFieldValues(dst []collections.FieldValue, rv ruleVariableParams) []collections.FieldValue {
+func (tx *Transaction) readRuleFieldValues(dst []collections.FieldValue, rv ruleVariableParams, removed []ruleVariableParams) []collections.FieldValue {
 	dst = dst[:0]
 	col := tx.Collection(rv.Variable)
 	if col == nil {
 		return dst
 	}
 
-	_, keyed := col.(collection.Keyed)
-	if rv.Count || len(rv.Exceptions) > 0 || (!keyed && (rv.KeyStr != "" || rv.KeyRx != nil)) {
-		for _, match := range tx.GetField(rv) {
-			dst = append(dst, collections.FieldValue{Variable: match.Variable(), Key: match.Key(), Value: match.Value()})
+	if rv.KeyRx != nil || rv.KeyStr != "" {
+		if _, ok := col.(collection.Keyed); !ok {
+			selector := "string"
+			if rv.KeyRx != nil {
+				selector = "regex"
+			}
+
+			tx.debugLogger.Error().Str("collection", rv.Variable.Name()).Msg("attempted to use " + selector + " with non-selectable collection")
+			if rv.Count {
+				return append(dst, collections.FieldValue{Variable: rv.Variable, Key: rv.KeyStr, Value: "0"})
+			}
+
+			return dst
 		}
-		return dst
 	}
+
 	dst = collections.AppendFieldValues(dst, col, rv.KeyStr, rv.KeyRx)
-	if rv.Variable == variables.RequestHeaders {
+	if rv.Variable == variables.RequestHeaders && !rv.Count {
 		dst = collections.AppendFieldValues(dst, tx.variables.requestHeadersJoined, rv.KeyStr, rv.KeyRx)
 	}
+
+	if len(dst) > 0 && (len(rv.Exceptions) > 0 || len(removed) > 0) {
+		dst = tx.filterRuleFields(dst, rv, removed)
+	}
+
+	if rv.Count {
+		return append(dst[:0], collections.FieldValue{Variable: rv.Variable, Key: rv.KeyStr, Value: strconv.Itoa(len(dst))})
+	}
+
 	return dst
 }
 
-// GetField Retrieve data from collections applying exceptions
-// In future releases we may remove the exceptions slice and
-// make it easier to use
-func (tx *Transaction) GetField(rv ruleVariableParams) []types.MatchData {
-	col := tx.Collection(rv.Variable)
-	if col == nil {
-		return []types.MatchData{}
+// Repeated exclusions often inspect the same mixed-case header names.
+func (tx *Transaction) foldedKey(key string) string {
+	if len(key) > 128 {
+		return stringsutil.ToLower(key)
 	}
-
-	var matches []types.MatchData
-	// Now that we have access to the collection, we can apply the exceptions
-	switch {
-	case rv.KeyRx != nil:
-		if m, ok := col.(collection.Keyed); ok {
-			matches = m.FindRegex(rv.KeyRx)
-			if rv.Variable == variables.RequestHeaders && !rv.Count {
-				matches = append(matches, tx.variables.requestHeadersJoined.FindRegex(rv.KeyRx)...)
-			}
-		} else {
-			// This should probably never happen, selectability is checked at parsing time
-			tx.debugLogger.Error().Str("collection", rv.Variable.Name()).Msg("attempted to use regex with non-selectable collection")
-		}
-	case rv.KeyStr != "":
-		if m, ok := col.(collection.Keyed); ok {
-			matches = m.FindString(rv.KeyStr)
-			if rv.Variable == variables.RequestHeaders && !rv.Count {
-				matches = append(matches, tx.variables.requestHeadersJoined.FindString(rv.KeyStr)...)
-			}
-		} else {
-			// This should probably never happen, selectability is checked at parsing time
-			tx.debugLogger.Error().Str("collection", rv.Variable.Name()).Msg("attempted to use string with non-selectable collection")
-		}
-	default:
-		matches = col.FindAll()
-		if rv.Variable == variables.RequestHeaders && !rv.Count {
-			matches = append(matches, tx.variables.requestHeadersJoined.FindAll()...)
+	// Lowercase ASCII needs neither Unicode conversion nor a cache lookup.
+	for i := 0; i < len(key); i++ {
+		if key[i] >= 128 || (key[i] >= 'A' && key[i] <= 'Z') {
+			return tx.cachedLower(key)
 		}
 	}
+	return key
+}
 
-	// in the most common scenario filteredMatches length will be
-	// the same as matches length, so we avoid allocating per result.
-	// We reuse the matches slice to store filtered results avoiding extra allocation.
-	filteredCount := 0
+func (tx *Transaction) cachedLower(key string) string {
+	for i := range tx.foldedKeys {
+		if entry := &tx.foldedKeys[i]; entry.original == key {
+			return entry.lower
+		}
+	}
+	var lower string
+	if blocks := tx.textBlocks(); blocks != nil {
+		lower = blocks.Lower(key)
+	} else {
+		lower = stringsutil.ToLower(key)
+	}
+	if lower != key {
+		entry := &tx.foldedKeys[tx.nextFolded]
+		entry.original, entry.lower = key, lower
+		tx.nextFolded = (tx.nextFolded + 1) % uint8(len(tx.foldedKeys))
+	}
+	return lower
+}
+
+func (tx *Transaction) filterRuleFields(fields []collections.FieldValue, rv ruleVariableParams, removed []ruleVariableParams) []collections.FieldValue {
+	var scratch [4]ruleVariableException
+	exceptions := rv.Exceptions
+	copied := false
+	for _, target := range removed {
+		if target.Variable != rv.writtenVariable() {
+			continue
+		}
+
+		if !copied {
+			exceptions = append(scratch[:0], exceptions...)
+			copied = true
+		}
+
+		exceptions = append(exceptions, ruleVariableException{target.KeyStr, target.KeyRx})
+	}
+
+	if len(exceptions) == 0 {
+		return fields
+	}
+
 	foldCase := !caseSensitiveKeys(rv.Variable)
-	var lastKey, lkey string
-	// A count over a whole collection or a regex selector is not lowered by key or
-	// regex exceptions; an exception for the whole target still applies.
 	countsManyKeys := rv.Count && (rv.KeyRx != nil || rv.KeyStr == "")
-	for i, c := range matches {
-		isException := false
-		if len(rv.Exceptions) > 0 && (i == 0 || c.Key() != lastKey) {
-			lastKey = c.Key()
-			lkey = lastKey
-			if foldCase {
-				lkey = stringsutil.ToLower(lastKey)
-			}
-		}
-		for _, ex := range rv.Exceptions {
-			if countsManyKeys && (ex.KeyRx != nil || ex.KeyStr != "") {
-				continue
-			}
-			// KeyStr is only meaningful without KeyRx: a regex exception from ctl
-			// carries an empty KeyStr, which would otherwise match a key named "".
-			if (ex.KeyRx != nil && stringsutil.MatchKeyRegex(ex.KeyRx, lkey)) || (ex.KeyRx == nil && (ex.KeyStr == "" || exceptionKey(ex.KeyStr, foldCase) == lkey)) {
-				isException = true
-				break
-			}
-		}
-		if !isException {
-			matches[filteredCount] = c
-			filteredCount++
-		}
-	}
-	matches = matches[:filteredCount]
+	var previous string
+	var excluded bool
+	kept := fields[:0]
+	for i, field := range fields {
+		if i == 0 || field.Key != previous {
+			previous = field.Key
+			key := tx.exceptionKey(previous, foldCase)
+			excluded = false
+			for _, ex := range exceptions {
+				if countsManyKeys && (ex.KeyRx != nil || ex.KeyStr != "") {
+					continue
+				}
 
-	if rv.Count {
-		count := len(matches)
-		matches = []types.MatchData{
-			&corazarules.MatchData{
-				Variable_: rv.Variable,
-				Key_:      rv.KeyStr,
-				Value_:    strconv.Itoa(count),
-			},
+				switch {
+				case ex.KeyRx != nil:
+					excluded = stringsutil.MatchKeyRegex(ex.KeyRx, key)
+				default:
+					excluded = ex.KeyStr == "" || tx.exceptionKey(ex.KeyStr, foldCase) == key
+				}
+
+				if excluded {
+					break
+				}
+			}
+		}
+
+		if !excluded {
+			kept = append(kept, field)
 		}
 	}
+
+	return kept
+}
+
+func (tx *Transaction) GetField(rv ruleVariableParams) []types.MatchData {
+	fields := tx.readRuleFieldValues(tx.ruleFieldValues, rv, nil)
+	tx.ruleFieldValues = fields[:0]
+	data := make([]corazarules.MatchData, len(fields))
+	matches := make([]types.MatchData, len(fields))
+	for i, field := range fields {
+		data[i] = corazarules.MatchData{Variable_: field.Variable, Key_: field.Key, Value_: field.Value}
+		matches[i] = &data[i]
+	}
+
 	return matches
 }
 
 // exceptionKey lower-cases an exception key when the collection folds case.
-func exceptionKey(key string, foldCase bool) string {
+func (tx *Transaction) exceptionKey(key string, foldCase bool) string {
 	if foldCase {
-		return stringsutil.ToLower(key)
+		return tx.foldedKey(key)
 	}
 	return key
 }
@@ -898,6 +1029,14 @@ func (tx *Transaction) addRuleRemoveTarget(id int, c ruleVariableParams) {
 		if e := list[i]; e.Variable == c.Variable && e.KeyStr == c.KeyStr && e.KeyRx == c.KeyRx {
 			return
 		}
+	}
+	// The common case is one exclusion per rule. Clip capacity so a
+	// second exclusion cannot overwrite the next rule's slot.
+	if len(list) == 0 && len(tx.targetSlots) < 128 {
+		i := len(tx.targetSlots)
+		tx.targetSlots = append(tx.targetSlots, c)
+		tx.ruleRemoveTargetByID[id] = tx.targetSlots[i : i+1 : i+1]
+		return
 	}
 	tx.ruleRemoveTargetByID[id] = append(list, c)
 }
@@ -1868,6 +2007,10 @@ func (tx *Transaction) DetectionOnlyInterruption() *types.Interruption {
 }
 
 func (tx *Transaction) MatchedRules() []types.MatchedRule {
+	if len(tx.matchedRules) == 0 {
+		return []types.MatchedRule{}
+	}
+	tx.matches.published = true
 	return tx.matchedRules
 }
 
@@ -1911,7 +2054,7 @@ func (tx *Transaction) AuditLog() *auditlog.Log {
 	// HIGHEST_SEVERITY keeps its default of 255 when no matched rule declared a
 	// severity. That is not a severity, so the record leaves the field empty.
 	highestSeverity := tx.variables.highestSeverity.Get()
-	if highestSeverity == strconv.Itoa(defaultHighestSeverity) {
+	if highestSeverity == defaultHighestSeverity {
 		highestSeverity = ""
 	}
 
@@ -1931,29 +2074,21 @@ func (tx *Transaction) AuditLog() *auditlog.Log {
 			URI_:         tx.variables.requestURIRaw.Get(),
 			Protocol_:    tx.variables.requestProtocol.Get(),
 			HTTPVersion_: tx.variables.requestProtocol.Get(),
-			// Body arguments are only recorded together with the body (parts C or I).
-			// Copied: the pooled transaction's maps are reused after Close.
-			Args_: collections.NewConcatKeyed(variables.Args,
-				tx.variables.argsGet.Copy(), tx.variables.argsPath.Copy()),
-			Length_: int32(requestLength),
+			Length_:      int32(requestLength),
 		},
 		HighestSeverity_: highestSeverity,
 		IsInterrupted_:   tx.IsInterrupted(),
 	}
 
-	var auditLogPartAuditLogTrailerSet, auditLogPartRulesMatchedSet bool
+	var auditLogPartAuditLogTrailerSet, auditLogPartRulesMatchedSet, includeBodyArgs bool
 	for _, part := range tx.AuditLogParts {
 		switch part {
 		case types.AuditLogPartRequestHeaders:
 			al.Transaction_.Request_.Headers_ = tx.variables.requestHeaders.Data()
 		case types.AuditLogPartRequestBodyAlternative:
-			// Copied: the pooled transaction's maps are reused after Close.
-			al.Transaction_.Request_.Args_ = collections.NewConcatKeyed(variables.Args,
-				tx.variables.argsGet.Copy(), tx.variables.argsPost.Copy(), tx.variables.argsPath.Copy())
+			includeBodyArgs = true
 		case types.AuditLogPartRequestBody:
-			// Copied: the pooled transaction's maps are reused after Close.
-			al.Transaction_.Request_.Args_ = collections.NewConcatKeyed(variables.Args,
-				tx.variables.argsGet.Copy(), tx.variables.argsPost.Copy(), tx.variables.argsPath.Copy())
+			includeBodyArgs = true
 			reader, err := tx.requestBodyBuffer.Reader()
 			if err == nil {
 				// A body kept in memory is at most MemoryLimit bytes, so only a spooled body is cut.
@@ -2060,6 +2195,13 @@ func (tx *Transaction) AuditLog() *auditlog.Log {
 
 	}
 
+	// Snapshot each collection once. The audit record can outlive Close.
+	v := &tx.variables
+	if includeBodyArgs {
+		al.Transaction_.Request_.Args_ = collections.NewConcatKeyed(variables.Args, v.argsGet.Copy(), v.argsPost.Copy(), v.argsPath.Copy())
+	} else {
+		al.Transaction_.Request_.Args_ = collections.NewConcatKeyed(variables.Args, v.argsGet.Copy(), v.argsPath.Copy())
+	}
 	return al
 }
 
@@ -2126,16 +2268,27 @@ func (tx *Transaction) Close() error {
 	}
 	defer func() {
 		tx.context = nil
-		tx.matchedRules = nil
+		tx.resetMatches()
 		tx.interruption = nil
 		tx.detectionOnlyInterruption = nil
 		tx.Logdata = ""
 		tx.SkipAfter = ""
 		tx.ruleRemoveByID = nil
 		tx.ruleRemoveByIDRanges = nil
-		tx.ruleRemoveTargetByID = nil
+		tx.matchText.Reset()
+		tx.matchSlots, tx.ruleSlots = nil, nil
+		clear(tx.foldedKeys[:])
+		tx.nextFolded = 0
+		clear(tx.targetSlots)
+		tx.targetSlots = tx.targetSlots[:0]
+		if len(tx.ruleRemoveTargetByID) > 128 {
+			tx.ruleRemoveTargetByID = nil
+		} else {
+			clear(tx.ruleRemoveTargetByID)
+		}
 		clear(tx.stopWatches)
 		tx.debugLogger = nil
+		tx.id = ""
 
 		tx.resetRuleFieldValues()
 		tx.WAF.txPool.Put(tx)
@@ -2285,36 +2438,50 @@ func (tx *Transaction) refreshTimeVariables(now time.Time) {
 }
 
 func (tx *Transaction) setTimeVariablesAt(timestamp time.Time) {
-	tx.variables.timeEpoch.Set(strconv.FormatInt(timestamp.Unix(), 10))
+	v := &tx.variables
+	c := &v.clock
+	if c.second != timestamp.Unix() || c.location != timestamp.Location() {
+		y, m, d := timestamp.Date()
+		*c = timeSnapshot{
+			second:   timestamp.Unix(),
+			location: timestamp.Location(),
+			epoch:    strconv.FormatInt(timestamp.Unix(), 10),
+			clock:    timestamp.Format(time.TimeOnly),
+			year:     strconv.Itoa(y),
+			month:    strconv.Itoa(int(m)),
+			day:      strconv.Itoa(d),
+			weekday:  strconv.Itoa(int(timestamp.Weekday())),
+		}
+	}
 
-	timeOnly := timestamp.Format(time.TimeOnly)
-	tx.variables.time.Set(timeOnly)
-	tx.variables.timeHour.Set(timeOnly[0:2])
-	tx.variables.timeMin.Set(timeOnly[3:5])
-	tx.variables.timeSec.Set(timeOnly[6:8])
-
-	y, m, d := timestamp.Date()
-	tx.variables.timeDay.Set(strconv.Itoa(d))
-	tx.variables.timeMon.Set(strconv.Itoa(int(m)))
-	tx.variables.timeYear.Set(strconv.Itoa(y))
-
-	tx.variables.timeWday.Set(strconv.Itoa(int(timestamp.Weekday())))
+	v.timeEpoch.Set(c.epoch)
+	v.time.Set(c.clock)
+	v.timeHour.Set(c.clock[:2])
+	v.timeMin.Set(c.clock[3:5])
+	v.timeSec.Set(c.clock[6:])
+	v.timeDay.Set(c.day)
+	v.timeMon.Set(c.month)
+	v.timeYear.Set(c.year)
+	v.timeWday.Set(c.weekday)
 }
 
 // TransactionVariables has pointers to all the variables of the transaction
 type TransactionVariables struct {
+	matchNames           collections.MatchNameCache
+	argsGetNames         collection.Keyed
+	argsPostNames        collection.Keyed
+	matchedVarsNames     collection.Keyed
+	requestCookiesNames  collection.Keyed
+	requestHeadersNames  collection.Keyed
+	responseHeadersNames collection.Keyed
 	// operatorCache holds results operators keep until the variables are reset.
-	operatorCache map[any]any
-	// transformationCacheBytes counts what the phase's transformation cache holds.
-	transformationCacheBytes     int
+	operatorCache                map[any]any
 	args                         *collections.ConcatKeyed
 	argsCombinedSize             *collections.SizeCollection
 	argsGet                      *collections.NamedCollection
-	argsGetNames                 collection.Keyed
 	argsNames                    *collections.ConcatKeyed
 	argsPath                     *collections.NamedCollection
 	argsPost                     *collections.NamedCollection
-	argsPostNames                collection.Keyed
 	duration                     *collections.Single
 	env                          *collections.Map
 	files                        *collections.Map
@@ -2330,7 +2497,6 @@ type TransactionVariables struct {
 	matchedVar                   *collections.Single
 	matchedVarName               *collections.Single
 	matchedVars                  *collections.NamedCollection
-	matchedVarsNames             collection.Keyed
 	multipartDataAfter           *collections.Single
 	multipartFilename            *collections.Map
 	multipartFilenameCharset     *collections.Map
@@ -2355,13 +2521,11 @@ type TransactionVariables struct {
 	requestBody                  *collections.Single
 	requestBodyLength            *collections.Single
 	requestCookies               *collections.NamedCollection
-	requestCookiesNames          collection.Keyed
 	requestFilename              *collections.Single
 	pathInfo                     *collections.Single
 	authType                     *collections.Single
 	fullRequest                  *collections.Single
 	requestHeaders               *collections.NamedCollection
-	requestHeadersNames          collection.Keyed
 	requestHeadersJoined         *collections.Map
 	requestLine                  *collections.Single
 	requestMethod                *collections.Single
@@ -2373,7 +2537,6 @@ type TransactionVariables struct {
 	responseContentLength        *collections.Single
 	responseContentType          *collections.Single
 	responseHeaders              *collections.NamedCollection
-	responseHeadersNames         collection.Keyed
 	responseProtocol             *collections.Single
 	responseStatus               *collections.Single
 	responseXML                  *collections.Map
@@ -2403,6 +2566,10 @@ type TransactionVariables struct {
 	timeSec                      *collections.Single
 	timeWday                     *collections.Single
 	timeYear                     *collections.Single
+	clock                        timeSnapshot
+	// transformationCacheBytes counts what the phase's transformation cache holds.
+	transformationCacheBytes int
+	transformText            stringsutil.TextBlocks
 }
 
 func NewTransactionVariables() *TransactionVariables {
@@ -3173,8 +3340,10 @@ type resettable interface {
 }
 
 func (v *TransactionVariables) reset() {
+	v.matchNames = collections.MatchNameCache{}
 	v.operatorCache = nil
 	v.transformationCacheBytes = 0
+	v.transformText.Reset()
 	v.requestHeadersJoined.Reset()
 	v.All(func(_ variables.RuleVariable, col collection.Collection) bool {
 		if r, ok := col.(resettable); ok {

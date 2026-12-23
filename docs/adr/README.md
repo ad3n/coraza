@@ -145,5 +145,9 @@ Superseding does not delete the old record. Set its status and let the history s
 | [0083](0083-report-failed-audit-log-write-to-error-callback.md) | [#1933](https://github.com/corazawaf/coraza/pull/1933) | 2026-12-21 | v3.9.0 | F | Report a failed audit log write through the error callback |
 | [0084](0084-xml-values-count-against-secargumentslimit.md) | [#1933](https://github.com/corazawaf/coraza/pull/1933) | 2026-12-21 | v3.9.0 | ⚡ | Count XML request body values against `SecArgumentsLimit` |
 | [0085](0085-reuse-rule-field-snapshots.md) | No linked issue | 2026-12-23 (expected) | unreleased | ⚡ | Reuse the transaction's rule field buffer |
+| [0086](0086-reuse-transaction-storage.md) | No linked issue | 2026-12-23 (expected) | unreleased | ⚡ | Reuse collection storage and formatted time in pooled transactions |
+| [0087](0087-rule-evaluation-storage.md) | No linked issue | 2026-12-23 (expected) | unreleased | ⚡ | Reuse field snapshots for counts and exclusions |
+| [0088](0088-crs-request-allocations.md) | No linked issue | 2026-12-23 (expected) | unreleased | ⚡ | Reduce per-request allocations in CRS evaluation |
+| [0089](0089-private-match-storage.md) | No linked issue | 2026-12-23 (expected) | unreleased | ⚡ | Reuse private matches and batch short transformation results |
 
 Categories: **F**eature · **P**arity · **⚡** Perf · **R**efactor

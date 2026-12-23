@@ -20,3 +20,23 @@ func lowerCase(data string) (string, bool, error) {
 	}
 	return data, false, nil
 }
+
+func shortLowerCase(data string, blocks *strings.TextBlocks) (string, bool, error) {
+	for i := 0; i < len(data); i++ {
+		if data[i] >= 'A' && data[i] <= 'Z' {
+			var buf [256]byte
+			copy(buf[:], data)
+			lowerASCII(buf[:len(data)], i)
+			return blocks.Store(buf[:len(data)]), true, nil
+		}
+	}
+	return data, false, nil
+}
+
+func lowerASCII(data []byte, start int) {
+	for i := start; i < len(data); i++ {
+		if c := data[i]; c >= 'A' && c <= 'Z' {
+			data[i] = c + 32
+		}
+	}
+}

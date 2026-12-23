@@ -73,6 +73,13 @@ var _ = profile.RegisterProfile(profile.Profile{
 			},
 		},
 		{
+			Title: "a shorter logdata expansion replaces the previous value",
+			Stages: []profile.Stage{{Stage: profile.SubStage{
+				Input:  profile.StageInput{URI: "/?item=bookcase&item=book"},
+				Output: profile.ExpectedOutput{TriggeredRules: []int{313}, NonTriggeredRules: []int{314}},
+			}}},
+		},
+		{
 			Title: "rule msg and logdata reflect the current match in setvar",
 			Stages: []profile.Stage{
 				{
@@ -113,6 +120,10 @@ SecRule ARGS:only "@streq %{ARGS}" "id:401,phase:1,log,pass"
 SecRule TX:inbound_anomaly_score_threshold "@eq 5" "id:307,pass,msg:'%{MATCHED_VAR_NAME}',logdata:'%{MATCHED_VAR}',setvar:'tx.note=%{RULE.msg}=%{RULE.logdata}'"
 
 SecRule TX:note "@streq TX:inbound_anomaly_score_threshold=5" "id:308,log,pass"
+
+SecRule ARGS_GET:item "@beginsWith book" "id:309,phase:1,pass,logdata:'item=%{MATCHED_VAR}',setvar:'tx.item=%{RULE.logdata}'"
+SecRule TX:item "@streq item=book" "id:313,phase:1,log,pass"
+SecRule TX:item "@streq item=bookcase" "id:314,phase:1,log,pass"
 `,
 })
 

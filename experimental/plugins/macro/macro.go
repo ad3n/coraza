@@ -10,6 +10,7 @@ import (
 
 	"github.com/ad3n/coraza/v3/collection"
 	"github.com/ad3n/coraza/v3/experimental/plugins/plugintypes"
+	utils "github.com/ad3n/coraza/v3/internal/strings"
 	"github.com/ad3n/coraza/v3/types"
 	"github.com/ad3n/coraza/v3/types/variables"
 )
@@ -59,11 +60,78 @@ func (m *macro) Expand(tx plugintypes.TransactionState) string {
 	if len(m.tokens) == 1 {
 		return expandToken(tx, m.tokens[0])
 	}
+
+	// Direct concatenation avoids the temporary parts array for short
+	// expressions. Evaluate tokens in order even when a value is empty.
+	switch len(m.tokens) {
+	case 2:
+		return expandToken(tx, m.tokens[0]) + expandToken(tx, m.tokens[1])
+	case 3:
+		return expandToken(tx, m.tokens[0]) + expandToken(tx, m.tokens[1]) + expandToken(tx, m.tokens[2])
+	default:
+		return m.expandMany(tx, "", nil)
+	}
+}
+
+func (m *macro) ExpandWithPrevious(tx plugintypes.TransactionState, previous string, blocks *utils.TextBlocks) string {
+	if len(m.tokens) == 1 {
+		return expandToken(tx, m.tokens[0])
+	}
+
+	return m.expandMany(tx, previous, blocks)
+}
+
+func (m *macro) expandMany(tx plugintypes.TransactionState, previous string, blocks *utils.TextBlocks) string {
+	// A CRS log message expands 47 tokens.
+	var parts [48]string
+	if len(m.tokens) <= len(parts) {
+		n := 0
+		for _, token := range m.tokens {
+			if value := expandToken(tx, token); value != "" {
+				parts[n] = value
+				n++
+			}
+		}
+
+		if n > 1 && previous != "" && sameExpansion(previous, parts[:n]) {
+			return previous
+		}
+
+		if blocks != nil && n > 1 {
+			return blocks.Join(parts[:n]...)
+		}
+		switch n {
+		case 0:
+			return ""
+		case 1:
+			return parts[0]
+		case 2:
+			return parts[0] + parts[1]
+		case 3:
+			return parts[0] + parts[1] + parts[2]
+		default:
+			return strings.Join(parts[:n], "")
+		}
+	}
+
 	res := strings.Builder{}
 	for _, token := range m.tokens {
 		res.WriteString(expandToken(tx, token))
 	}
 	return res.String()
+}
+
+func sameExpansion(previous string, parts []string) bool {
+	for _, part := range parts {
+		rest, ok := strings.CutPrefix(previous, part)
+		if !ok {
+			return false
+		}
+
+		previous = rest
+	}
+
+	return previous == ""
 }
 
 // firstGetter is implemented by collections that can return one value without copying all of them.

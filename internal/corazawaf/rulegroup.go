@@ -376,6 +376,7 @@ RulesLoop:
 	tx.SkipAfter = ""
 
 	tx.resetRuleFieldValues()
+	tx.variables.transformText.Reset()
 
 	// The cache is only valid within a phase, and its entries keep every transformed
 	// value alive. Empty it now rather than when the next phase starts: a connector

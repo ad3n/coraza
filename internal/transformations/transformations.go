@@ -8,30 +8,50 @@ import (
 	"strings"
 
 	"github.com/ad3n/coraza/v3/experimental/plugins/plugintypes"
+	utils "github.com/ad3n/coraza/v3/internal/strings"
 )
 
-var transformations = map[string]plugintypes.Transformation{}
+// Step binds an optional short-output implementation to the registered
+// function. Register replaces both so a plugin override always takes effect.
+type Step struct {
+	Function plugintypes.Transformation
+	short    func(string, *utils.TextBlocks) (string, bool, error)
+}
+
+func (s Step) Apply(input string, blocks *utils.TextBlocks) (string, bool, error) {
+	if s.short != nil && blocks != nil && len(input) <= 256 {
+		return s.short(input, blocks)
+	}
+	return s.Function(input)
+}
+
+var transformations = map[string]Step{}
 
 // Register registers a transformation by name
 // If the transformation is already registered, it will be overwritten
 func Register(name string, trans plugintypes.Transformation) {
-	transformations[strings.ToLower(name)] = trans
+	transformations[strings.ToLower(name)] = Step{Function: trans}
 }
 
 // GetTransformation returns a transformation by name
 // If the transformation is not found, it returns an error
 func GetTransformation(name string) (plugintypes.Transformation, error) {
+	step, err := Lookup(name)
+	return step.Function, err
+}
+
+func Lookup(name string) (Step, error) {
 	if t, ok := transformations[strings.ToLower(name)]; ok {
 		return t, nil
 	}
-	return nil, fmt.Errorf("invalid transformation name %q", name)
+	return Step{}, fmt.Errorf("invalid transformation name %q", name)
 }
 
 func init() {
-	Register("base64Decode", base64decode)
-	Register("base64DecodeExt", base64decodeext)
+	transformations["base64decode"] = Step{Function: base64decode, short: shortBase64}
+	transformations["base64decodeext"] = Step{Function: base64decodeext, short: shortBase64Ext}
 	Register("base64Encode", base64encode)
-	Register("cmdLine", cmdLine)
+	transformations["cmdline"] = Step{Function: cmdLine, short: shortCmdLine}
 	Register("compressWhitespace", compressWhitespace)
 	Register("cssDecode", cssDecode)
 	Register("escapeSeqDecode", escapeSeqDecode)
@@ -40,7 +60,7 @@ func init() {
 	Register("htmlEntityDecode", htmlEntityDecode)
 	Register("jsDecode", jsDecode)
 	Register("length", length)
-	Register("lowercase", lowerCase)
+	transformations["lowercase"] = Step{Function: lowerCase, short: shortLowerCase}
 	Register("md5", md5T)
 	Register("none", none)
 	Register("normalisePath", normalisePath)

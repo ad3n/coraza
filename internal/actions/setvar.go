@@ -12,6 +12,8 @@ import (
 	"github.com/ad3n/coraza/v3/collection"
 	"github.com/ad3n/coraza/v3/experimental/plugins/macro"
 	"github.com/ad3n/coraza/v3/experimental/plugins/plugintypes"
+	"github.com/ad3n/coraza/v3/internal/collections"
+	"github.com/ad3n/coraza/v3/internal/corazawaf"
 	utils "github.com/ad3n/coraza/v3/internal/strings"
 	"github.com/ad3n/coraza/v3/types/variables"
 )
@@ -153,8 +155,15 @@ func saturatingAdd(a, b int) int {
 	return a + b
 }
 
+func expandSetvar(tx plugintypes.TransactionState, expr macro.Macro) string {
+	if t, ok := tx.(*corazawaf.Transaction); ok {
+		return t.ExpandMacro(expr)
+	}
+	return expr.Expand(tx)
+}
+
 func (a *setvarFn) Evaluate(r plugintypes.RuleMetadata, tx plugintypes.TransactionState) {
-	key := a.key.Expand(tx)
+	key := expandSetvar(tx, a.key)
 	if key == "" {
 		// The key is a macro naming an unset variable
 		tx.DebugLogger().Debug().Int("rule_id", r.ID()).Str("var_key", a.key.String()).Msg("setvar key expanded to the empty string, skipping")
@@ -165,7 +174,7 @@ func (a *setvarFn) Evaluate(r plugintypes.RuleMetadata, tx plugintypes.Transacti
 	}
 	value := ""
 	if a.value != nil {
-		value = a.value.Expand(tx)
+		value = expandSetvar(tx, a.value)
 	}
 	tx.DebugLogger().Debug().
 		Str("var_key", key).
@@ -184,24 +193,45 @@ func (a *setvarFn) appendInPlace(tx plugintypes.TransactionState, key string) bo
 	if !ok || col == nil {
 		return false
 	}
-	cur := col.Get(key)
-	if len(cur) == 0 {
-		col.Set(key, []string{a.rest.Expand(tx)})
+	cur, found := firstTxValue(col, key)
+	if !found {
+		setTxValue(col, key, expandSetvar(tx, a.rest))
 		return true
 	}
-	if cur[0] == "" || cur[0][0] == '+' || cur[0][0] == '-' {
+	if cur == "" || cur[0] == '+' || cur[0] == '-' {
 		return false
 	}
 	ap, ok := col.(appender)
 	if !ok {
 		return false
 	}
-	ap.Append(key, a.rest.Expand(tx))
+	ap.Append(key, expandSetvar(tx, a.rest))
 	return true
 }
 
 func (a *setvarFn) Type() plugintypes.ActionType {
 	return plugintypes.ActionTypeNondisruptive
+}
+
+func firstTxValue(col collection.Map, key string) (string, bool) {
+	if m, ok := col.(*collections.Map); ok {
+		return m.GetFirst(key)
+	}
+
+	if values := col.Get(key); len(values) > 0 {
+		return values[0], true
+	}
+
+	return "", false
+}
+
+func setTxValue(col collection.Map, key, value string) {
+	if m, ok := col.(*collections.Map); ok {
+		m.Set(key, []string{value})
+		return
+	}
+
+	col.Set(key, []string{value})
 }
 
 func (a *setvarFn) evaluateTxCollection(r plugintypes.RuleMetadata, tx plugintypes.TransactionState, key string, value string) {
@@ -221,15 +251,11 @@ func (a *setvarFn) evaluateTxCollection(r plugintypes.RuleMetadata, tx plugintyp
 		col.Remove(key)
 		return
 	}
-	currentVal := ""
-	if r := col.Get(key); len(r) > 0 {
-		currentVal = r[0]
-	}
 	var err error
 	switch {
 	case len(value) == 0:
 		// if nothing to input
-		col.Set(key, []string{""})
+		setTxValue(col, key, "")
 	// The rule text decides whether this is arithmetic; the expanded operand only supplies the number.
 	case a.isRelative:
 		val := 0
@@ -254,6 +280,7 @@ func (a *setvarFn) evaluateTxCollection(r plugintypes.RuleMetadata, tx plugintyp
 					Msg("setvar operand is not an integer, using 0")
 			}
 		}
+		currentVal, _ := firstTxValue(col, key)
 		currentValInt := 0
 		if currentVal != "" {
 			currentValInt, err = strconv.Atoi(currentVal)
@@ -276,9 +303,9 @@ func (a *setvarFn) evaluateTxCollection(r plugintypes.RuleMetadata, tx plugintyp
 				val = -val
 			}
 		}
-		col.Set(key, []string{strconv.Itoa(saturatingAdd(currentValInt, val))})
+		setTxValue(col, key, strconv.Itoa(saturatingAdd(currentValInt, val)))
 	default:
-		col.Set(key, []string{value})
+		setTxValue(col, key, value)
 	}
 }
 

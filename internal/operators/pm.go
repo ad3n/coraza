@@ -38,7 +38,9 @@ type pm struct {
 	matcher ahocorasick.AhoCorasick
 	// minLen is the length of the shortest pattern. If the input is shorter
 	// than this, no pattern can match and we skip the Aho-Corasick automaton.
-	minLen int
+	unique   []string
+	minLen   int
+	prefixes [32]uint64
 }
 
 var _ plugintypes.Operator = (*pm)(nil)
@@ -55,7 +57,7 @@ func newPM(options plugintypes.OperatorOptions) (plugintypes.Operator, error) {
 	})
 
 	m, _ := memoizeDo(options.Memoizer, memoizeKey("pm", dict...), func() (any, error) { return builder.Build(dict), nil })
-	return &pm{matcher: m.(ahocorasick.AhoCorasick), minLen: minPatternLen(dict)}, nil
+	return newPhraseMatcher(m.(ahocorasick.AhoCorasick), dict), nil
 }
 
 // pmDict splits the argument into phrases, separated by runs of white space
@@ -64,8 +66,59 @@ func pmDict(data string) []string {
 	return decodeHexContent(data, true)
 }
 
+func newPhraseMatcher(m ahocorasick.AhoCorasick, patterns []string) *pm {
+	o := &pm{matcher: m, minLen: minPatternLen(patterns)}
+	if o.minLen >= 2 {
+		unique := len(patterns) <= 16
+		for _, pattern := range patterns {
+			h := phrasePrefix(pattern, o.minLen)
+			bit := uint64(1) << (h & 63)
+			if len(pattern) > 128 || o.prefixes[h>>6]&bit != 0 {
+				unique = false
+			}
+			o.prefixes[h>>6] |= bit
+		}
+		if unique {
+			// Clone short phrases so slices cannot pin a large source file.
+			o.unique = make([]string, len(patterns))
+			for i, pattern := range patterns {
+				o.unique[i] = strings.Clone(pattern)
+			}
+		}
+	}
+	return o
+}
+
+// Setting the ASCII case bit can merge distinct bytes. Collisions only
+// trigger a full search, which still decides the match and capture.
+func phrasePrefix(s string, shortest int) uint32 {
+	h := uint32(s[0]|32)*31 + uint32(s[1]|32)
+	if shortest >= 3 {
+		h = h*31 + uint32(s[2]|32)
+	}
+	return h & 2047
+}
+
 func (o *pm) Evaluate(tx plugintypes.TransactionState, value string) bool {
 	if len(value) < o.minLen {
+		return false
+	}
+	// Bound the extra scan for large bodies and bypass short phrases.
+	if o.minLen >= 2 && len(value) <= 128 {
+		for i := 0; i <= len(value)-o.minLen; i++ {
+			h := phrasePrefix(value[i:], o.minLen)
+			if o.prefixes[h>>6]&(1<<(h&63)) != 0 {
+				// No earlier position can match. With distinct prefix hashes
+				// there cannot be a longer match at this position either.
+				for _, phrase := range o.unique {
+					if strings.HasPrefix(value[i:], phrase) {
+						tx.CaptureField(0, value[i:i+len(phrase)])
+						return true
+					}
+				}
+				return pmEvaluate(o.matcher, tx, value)
+			}
+		}
 		return false
 	}
 	return pmEvaluate(o.matcher, tx, value)

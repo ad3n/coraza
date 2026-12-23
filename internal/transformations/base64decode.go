@@ -4,7 +4,7 @@
 package transformations
 
 import (
-	"strings"
+	"github.com/ad3n/coraza/v3/internal/strings"
 )
 
 var base64DecMap = []byte{
@@ -37,21 +37,29 @@ func base64decode(data string) (string, bool, error) {
 	return res, true, nil
 }
 
-// doBase64decode decodes the whole of src and skips every byte outside the
+func shortBase64(data string, blocks *strings.TextBlocks) (string, bool, error) {
+	var buf [192]byte
+	return blocks.Store(decodeInto(buf[:0], data, false)), true, nil
+}
+
+func shortBase64Ext(data string, blocks *strings.TextBlocks) (string, bool, error) {
+	var buf [192]byte
+	return blocks.Store(decodeInto(buf[:0], data, true)), true, nil
+}
+
+func doBase64decode(src string, url bool) string {
+	// Every four bytes produce at most three output bytes.
+	dst := make([]byte, 0, len(src)/4*3+len(src)%4*3/4)
+	return strings.WrapUnsafe(decodeInto(dst, src, url))
+}
+
+// decodeInto decodes the whole of src and skips every byte outside the
 // alphabet. The 'url' flag also reads the base64url digits '-' and '_'
 // (RFC 4648 section 5) as 62 and 63; without it they are bytes outside the
 // alphabet.
-func doBase64decode(src string, url bool) string {
-	slen := len(src)
-	if slen == 0 {
-		return src
-	}
-
+func decodeInto(dst []byte, src string, url bool) []byte {
 	var n, x int
-	var dst strings.Builder
-	dst.Grow(slen)
-
-	for i := range slen {
+	for i := range len(src) {
 		currChar := src[i]
 
 		// A '=' is skipped wherever it is and decoding keeps going as one
@@ -92,9 +100,7 @@ func doBase64decode(src string, url bool) string {
 		x = (x << 6) | int(decodedChar&0x3F)
 		n++
 		if n == 4 {
-			dst.WriteByte(byte(x >> 16))
-			dst.WriteByte(byte(x >> 8))
-			dst.WriteByte(byte(x))
+			dst = append(dst, byte(x>>16), byte(x>>8), byte(x))
 			n = 0
 			x = 0
 		}
@@ -104,12 +110,12 @@ func doBase64decode(src string, url bool) string {
 	switch n {
 	case 2:
 		x <<= 12
-		dst.WriteByte(byte(x >> 16))
+		dst = append(dst, byte(x>>16))
 	case 3:
 		x <<= 6
-		dst.WriteByte(byte(x >> 16))
-		dst.WriteByte(byte(x >> 8))
+		dst = append(dst, byte(x>>16))
+		dst = append(dst, byte(x>>8))
 	}
 
-	return dst.String()
+	return dst
 }
