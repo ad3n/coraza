@@ -76,10 +76,12 @@ const (
 //
 //  1. Option `ruleRemoveTargetById`, `ruleRemoveTargetByMsg`, and `ruleRemoveTargetByTag` accept a collection key in two forms:
 //     - **Exact string**: `ARGS:user` — removes only the variable whose name is exactly `user`.
+//     - **Empty key**: `ARGS:` (with the colon) removes only the variable whose name is empty; `ARGS` without a colon removes the whole collection.
 //     - **Regular expression** (delimited by `/`): `ARGS:/^json\.\d+\.field$/` — removes all variables whose
 //     names match the pattern. The closing `/` must not be preceded by an odd number of backslashes
 //     (e.g. `/foo\/` is treated as the literal string `/foo\/`, not a regex). An empty pattern (`//`) is rejected.
-//     Pattern matching is always case-insensitive because variable names are lowercased before comparison.
+//     Keys are compared the way the collection compares them: case-insensitive, except for ARGS keys
+//     when built with the case-sensitive args tag.
 //     Users do not need to use the `!` character before the target list.
 //
 //  2. Options `ruleRemoveById`, `ruleRemoveByMsg`, and `ruleRemoveByTag` are per-transaction run-time removals
@@ -121,11 +123,11 @@ const (
 //
 // ```
 type ctlFn struct {
-	colKeyRx   *regexp.Regexp
-	value      string
-	colKey     string
 	action     ctlFunctionType
+	value      string
 	collection variables.RuleVariable
+	colKey     string
+	colKeyRx   *regexp.Regexp
 }
 
 func (a *ctlFn) Init(m plugintypes.RuleMetadata, data string) error {
@@ -166,7 +168,6 @@ func (a *ctlFn) Evaluate(_ plugintypes.RuleMetadata, txS plugintypes.Transaction
 				Msg("Invalid range")
 			return
 		}
-
 		for _, r := range tx.WAF.Rules.GetRules() {
 			if r.ID_ >= start && r.ID_ <= end {
 				tx.RemoveRuleTargetByID(r.ID_, a.collection, a.colKey, a.colKeyRx)
@@ -196,7 +197,6 @@ func (a *ctlFn) Evaluate(_ plugintypes.RuleMetadata, txS plugintypes.Transaction
 				Msg("Invalid status")
 			return
 		}
-
 		tx.AuditEngine = ae
 	case ctlAuditLogParts:
 		AuditLogParts, err := types.ApplyAuditLogParts(tx.AuditLogParts, a.value)
@@ -208,7 +208,6 @@ func (a *ctlFn) Evaluate(_ plugintypes.RuleMetadata, txS plugintypes.Transaction
 				Msg("Invalid audit log part")
 			return
 		}
-
 		tx.AuditLogParts = AuditLogParts
 	case ctlForceRequestBodyVariable:
 		val, ok := parseOnOff(a.value)
@@ -219,15 +218,13 @@ func (a *ctlFn) Evaluate(_ plugintypes.RuleMetadata, txS plugintypes.Transaction
 				Msg("Unknown toggle")
 			return
 		}
-
 		tx.ForceRequestBodyVariable = val
 		tx.DebugLogger().Debug().
 			Str("ctl", "ForceRequestBodyVariable").
 			Bool("value", val).
 			Msg("Forcing request body var")
 	case ctlRequestBodyAccess:
-		switch {
-		case tx.LastPhase() <= types.PhaseRequestHeaders:
+		if tx.LastPhase() <= types.PhaseRequestHeaders {
 
 			val, ok := parseOnOff(a.value)
 			if !ok {
@@ -237,17 +234,15 @@ func (a *ctlFn) Evaluate(_ plugintypes.RuleMetadata, txS plugintypes.Transaction
 					Msg("Unknown toggle")
 				return
 			}
-
 			tx.RequestBodyAccess = val
-		default:
+		} else {
 			tx.DebugLogger().Warn().
 				Str("ctl", "RequestBodyAccess").
 				Msg("Cannot change request body access after request headers phase")
 			return
 		}
 	case ctlRequestBodyLimit:
-		switch {
-		case tx.LastPhase() <= types.PhaseRequestHeaders:
+		if tx.LastPhase() <= types.PhaseRequestHeaders {
 			limit, err := strconv.ParseInt(a.value, 10, 64)
 			if err != nil {
 				tx.DebugLogger().Error().
@@ -257,19 +252,17 @@ func (a *ctlFn) Evaluate(_ plugintypes.RuleMetadata, txS plugintypes.Transaction
 					Msg("Invalid limit")
 				return
 			}
-
 			tx.RequestBodyLimit = limit
-		default:
+		} else {
 			tx.DebugLogger().Warn().
 				Str("ctl", "RequestBodyLimit").
 				Msg("Cannot change request body limit after request headers phase")
 			return
 		}
 	case ctlRequestBodyProcessor:
-		switch {
-		case tx.LastPhase() <= types.PhaseRequestHeaders:
+		if tx.LastPhase() <= types.PhaseRequestHeaders {
 			tx.Variables().RequestBodyProcessor().(*collections.Single).Set(strings.ToUpper(a.value))
-		default:
+		} else {
 			tx.DebugLogger().Warn().
 				Str("ctl", "RequestBodyProcessor").
 				Msg("Cannot change request body processor after request headers phase")
@@ -284,11 +277,9 @@ func (a *ctlFn) Evaluate(_ plugintypes.RuleMetadata, txS plugintypes.Transaction
 				Msg("Invalid status")
 			return
 		}
-
 		tx.RuleEngine = re
 	case ctlRuleRemoveByID:
-		switch idx := strings.Index(a.value, "-"); idx {
-		case -1:
+		if idx := strings.Index(a.value, "-"); idx == -1 {
 			id, err := strconv.Atoi(a.value)
 			if err != nil {
 				tx.DebugLogger().Error().
@@ -300,7 +291,7 @@ func (a *ctlFn) Evaluate(_ plugintypes.RuleMetadata, txS plugintypes.Transaction
 			}
 
 			tx.RemoveRuleByID(id)
-		default:
+		} else {
 			start, end, err := parseRange(a.value)
 			if err != nil {
 				tx.DebugLogger().Error().
@@ -309,7 +300,6 @@ func (a *ctlFn) Evaluate(_ plugintypes.RuleMetadata, txS plugintypes.Transaction
 					Msg("Invalid range")
 				return
 			}
-
 			tx.RemoveRuleByIDRange(start, end)
 		}
 	case ctlRuleRemoveByMsg:
@@ -328,8 +318,7 @@ func (a *ctlFn) Evaluate(_ plugintypes.RuleMetadata, txS plugintypes.Transaction
 		}
 
 	case ctlResponseBodyAccess:
-		switch {
-		case tx.LastPhase() <= types.PhaseResponseHeaders:
+		if tx.LastPhase() <= types.PhaseResponseHeaders {
 			val, ok := parseOnOff(a.value)
 			if !ok {
 				tx.DebugLogger().Error().
@@ -338,9 +327,8 @@ func (a *ctlFn) Evaluate(_ plugintypes.RuleMetadata, txS plugintypes.Transaction
 					Msg("Unknown toggle")
 				return
 			}
-
 			tx.ResponseBodyAccess = val
-		default:
+		} else {
 			tx.DebugLogger().Warn().
 				Str("ctl", "ResponseBodyAccess").
 				Msg("Cannot change response body access after response headers phase")
@@ -348,8 +336,7 @@ func (a *ctlFn) Evaluate(_ plugintypes.RuleMetadata, txS plugintypes.Transaction
 		}
 
 	case ctlResponseBodyLimit:
-		switch {
-		case tx.LastPhase() <= types.PhaseResponseHeaders:
+		if tx.LastPhase() <= types.PhaseResponseHeaders {
 			limit, err := strconv.ParseInt(a.value, 10, 64)
 			if err != nil {
 				tx.DebugLogger().Error().
@@ -359,9 +346,8 @@ func (a *ctlFn) Evaluate(_ plugintypes.RuleMetadata, txS plugintypes.Transaction
 					Msg("Invalid limit")
 				return
 			}
-
 			tx.ResponseBodyLimit = limit
-		default:
+		} else {
 			tx.DebugLogger().Warn().
 				Str("ctl", "ResponseBodyLimit").
 				Msg("Cannot change response body access after response headers phase")
@@ -377,22 +363,20 @@ func (a *ctlFn) Evaluate(_ plugintypes.RuleMetadata, txS plugintypes.Transaction
 				Msg("Unknown toggle")
 			return
 		}
-
 		tx.ForceResponseBodyVariable = val
 		tx.WAF.Logger.Debug().
 			Str("ctl", "ForceResponseBodyVariable").
 			Bool("value", val).
 			Msg("Forcing response body var")
 	case ctlResponseBodyProcessor:
-		switch {
-		case tx.LastPhase() <= types.PhaseResponseHeaders:
+		if tx.LastPhase() <= types.PhaseResponseHeaders {
 			// We are still in time to set the response body processor
 			// TODO(jcchavezs): Who should hold this knowledge?
 			// TODO(jcchavezs): Shall we validate such body processor exists or is it
 			// too ambitious as plugins might register their own at some point in the
 			// lifecycle which does not have to happen before this.
 			tx.Variables().ResponseBodyProcessor().(*collections.Single).Set(strings.ToUpper(a.value))
-		default:
+		} else {
 			tx.DebugLogger().Warn().
 				Str("ctl", "ResponseBodyLimit").
 				Msg("Cannot change response body access after response headers phase")
@@ -421,48 +405,53 @@ func (a *ctlFn) Type() plugintypes.ActionType {
 	return plugintypes.ActionTypeNondisruptive
 }
 
+// emptyKeyRx matches only a variable whose name is empty.
+var emptyKeyRx = regexp.MustCompile(`^$`)
+
 func parseCtl(data string, memoizer plugintypes.Memoizer) (ctlFunctionType, string, variables.RuleVariable, string, *regexp.Regexp, error) {
 	action, ctlVal, ok := strings.Cut(data, "=")
 	if !ok {
 		return ctlUnknown, "", 0, "", nil, errors.New("invalid syntax")
 	}
-
 	value, col, ok := strings.Cut(ctlVal, ";")
+	if action == "ruleRemoveByMsg" || action == "ruleRemoveByTag" {
+		// The text may contain ";": keep it whole, as SecRuleRemoveByMsg/ByTag do.
+		value, ok = ctlVal, false
+	}
 	var colkey, colname string
+	var hasColon bool
 	if ok {
-		colname, colkey, _ = strings.Cut(col, ":")
+		colname, colkey, hasColon = strings.Cut(col, ":")
 		colkey = strings.TrimSpace(colkey)
 	}
-
 	collection, _ := variables.Parse(strings.TrimSpace(colname))
 	var keyRx *regexp.Regexp
-	switch isRegex, rxPattern := utils.HasRegex(colkey); {
-	case isRegex:
+	if hasColon && colkey == "" && collection.CanBeSelected() {
+		// "ARGS:" names the empty-named variable only; "ARGS" alone is the whole collection.
+		keyRx = emptyKeyRx
+	} else if isRegex, rxPattern := utils.HasRegex(colkey); isRegex {
+		rxPattern = utils.KeyRegexExpr(rxPattern)
 		if len(rxPattern) == 0 {
 			return ctlUnknown, "", 0, "", nil, errors.New("empty regex pattern in ctl collection key")
 		}
-
+		rxPattern = corazawaf.FoldKeyRegex(collection, rxPattern)
+		// As in a rule's own regex selector, the dot matches a line feed in a name too.
+		rxPattern = "(?s)" + rxPattern
 		var err error
-		switch {
-		case memoizer != nil:
+		if memoizer != nil {
 			re, compileErr := memoizer.Do("regexp:"+rxPattern, func() (any, error) { return regexp.Compile(rxPattern) })
 			if compileErr != nil {
 				return ctlUnknown, "", 0, "", nil, fmt.Errorf("invalid regex in ctl collection key: %w", compileErr)
 			}
-
 			keyRx = re.(*regexp.Regexp)
-		default:
+		} else {
 			keyRx, err = regexp.Compile(rxPattern)
 			if err != nil {
 				return ctlUnknown, "", 0, "", nil, fmt.Errorf("invalid regex in ctl collection key: %w", err)
 			}
 		}
-
 		colkey = ""
-	default:
-		colkey = strings.ToLower(colkey)
 	}
-
 	var act ctlFunctionType
 	switch action {
 	case "auditEngine":
@@ -508,7 +497,6 @@ func parseCtl(data string, memoizer plugintypes.Memoizer) (ctlFunctionType, stri
 	default:
 		return ctlUnknown, "", 0x00, "", nil, fmt.Errorf("unknown ctl action %q", action)
 	}
-
 	return act, value, collection, colkey, keyRx, nil
 }
 

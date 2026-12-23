@@ -81,7 +81,9 @@ func NewWAF(config WAFConfig) (WAF, error) {
 		}
 	}
 
-	populateAuditLog(waf, c)
+	if err := populateAuditLog(waf, c); err != nil {
+		return nil, fmt.Errorf("invalid WAF config from audit log: %w", err)
+	}
 
 	if err := waf.InitAuditLogWriter(); err != nil {
 		return nil, fmt.Errorf("invalid WAF config from audit log: %w", err)
@@ -117,6 +119,9 @@ func NewWAF(config WAFConfig) (WAF, error) {
 
 	// In DetectionOnly mode, set ProcessPartial for body limit actions to avoid disrupting transactions during initial deployment.
 	if waf.RuleEngine == types.RuleEngineDetectionOnly {
+		waf.ConfiguredRequestBodyLimitAction = waf.RequestBodyLimitAction
+		waf.ConfiguredResponseBodyLimitAction = waf.ResponseBodyLimitAction
+		waf.DetectionOnlyOverrodeBodyLimits = true
 		if waf.RequestBodyLimitAction != types.BodyLimitActionProcessPartial {
 			waf.RequestBodyLimitAction = types.BodyLimitActionProcessPartial
 			waf.Logger.Debug().Msg("DetectionOnly mode: SecRequestBodyLimitAction enforced to ProcessPartial")
@@ -135,9 +140,9 @@ func NewWAF(config WAFConfig) (WAF, error) {
 	return wafWrapper{waf: waf}, nil
 }
 
-func populateAuditLog(waf *corazawaf.WAF, c *wafConfig) {
+func populateAuditLog(waf *corazawaf.WAF, c *wafConfig) error {
 	if c.auditLog == nil {
-		return
+		return nil
 	}
 
 	switch {
@@ -147,13 +152,20 @@ func populateAuditLog(waf *corazawaf.WAF, c *wafConfig) {
 		waf.AuditEngine = types.AuditEngineOn
 	}
 
-	if len(c.auditLog.parts) > 0 {
-		waf.AuditLogParts = c.auditLog.parts
+	// nil means the parts were never set; an empty list is checked like any other
+	if c.auditLog.parts != nil {
+		// Same rule as SecAuditLogParts: A first, Z last, known parts in between.
+		parts, err := types.ParseAuditLogParts(string(c.auditLog.parts))
+		if err != nil {
+			return err
+		}
+		waf.AuditLogParts = parts
 	}
 
 	if c.auditLog.writer != nil {
 		waf.SetAuditLogWriter(c.auditLog.writer)
 	}
+	return nil
 }
 
 type wafWrapper struct {

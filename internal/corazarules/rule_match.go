@@ -16,8 +16,15 @@ import (
 // MatchData works like VariableKey but is used for logging,
 // so it contains the collection as a string, and its value
 type MatchData struct {
+	// Variable
+	Variable_ variables.RuleVariable
+	// NameAs_, when set, names the match in MATCHED_VAR_NAME and MATCHED_VARS
+	// instead of Variable_ (multiphase build: ARGS split into _GET and _POST).
+	NameAs_ variables.RuleVariable
 	// Key of the variable, blank if no key is required
 	Key_ string
+	// Count is true when the match is the count of a collection (&ARGS)
+	Count_ bool
 	// Value of the current VARIABLE:KEY
 	Value_ string
 	// Macro expanded message
@@ -27,8 +34,6 @@ type MatchData struct {
 	// Keeps track of the chain depth in which the data matched.
 	// Multiphase specific field
 	ChainLevel_ int
-	// Variable
-	Variable_ variables.RuleVariable
 }
 
 var _ types.MatchData = (*MatchData)(nil)
@@ -80,17 +85,23 @@ var DisruptiveActionMap = map[string]DisruptiveAction{
 // MatchedRule contains a list of macro expanded messages,
 // matched variables and a pointer to the rule
 type MatchedRule struct {
-	Rule_ types.RuleMetadata
-
-	Context_ context.Context
 	// Macro expanded message
 	Message_ string
 	// Macro expanded logdata
 	Data_ string
-	// Full request uri unparsed
+	// Request URI: REQUEST_URI, the path and query percent-decoded once
 	URI_ string
 	// Transaction id
 	TransactionID_ string
+	// Is disruptive
+	Disruptive_ bool
+	// Name of the disruptive action
+	// Note: not exposed in coraza v3.0.*
+	DisruptiveAction_ DisruptiveAction
+	// Is meant to be logged to error log
+	Log_ bool
+	// Is meant to be included in audit log
+	Audit_ bool
 	// Server IP address
 	ServerIPAddress_ string
 	// Client IP address
@@ -98,15 +109,9 @@ type MatchedRule struct {
 	// A slice of matched variables
 	MatchedDatas_ []types.MatchData
 
-	// Name of the disruptive action
-	// Note: not exposed in coraza v3.0.*
-	DisruptiveAction_ DisruptiveAction
-	// Is disruptive
-	Disruptive_ bool
-	// Is meant to be logged to error log
-	Log_ bool
-	// Is meant to be included in audit log
-	Audit_ bool
+	Rule_ types.RuleMetadata
+
+	Context_ context.Context
 }
 
 var _ types.MatchedRule = (*MatchedRule)(nil)
@@ -186,6 +191,22 @@ func (mr *MatchedRule) Context() context.Context {
 
 const maxSizeLogMessage = 280
 
+// maxExtraRuleDetails bounds how many matched values after the first are written to a log record.
+const maxExtraRuleDetails = 16
+
+func writeMatchesOmitted(log *strings.Builder, omitted int) {
+	fmt.Fprintf(log, "[matches_omitted %q]", strconv.Itoa(omitted))
+}
+
+// BoundLogText cuts s to the length the log writers print. A copy is made so the
+// cut does not keep the whole expanded string alive.
+func BoundLogText(s string) string {
+	if len(s) > maxSizeLogMessage {
+		return strings.Clone(s[:maxSizeLogMessage])
+	}
+	return s
+}
+
 func (mr MatchedRule) writeDetails(log *strings.Builder, matchData types.MatchData) {
 	msg := matchData.Message()
 	data := matchData.Data()
@@ -201,7 +222,11 @@ func (mr MatchedRule) writeDetails(log *strings.Builder, matchData types.MatchDa
 	for _, t := range mr.Rule_.Tags() {
 		fmt.Fprintf(log, " [tag %q]", t)
 	}
-	fmt.Fprintf(log, " [hostname %q] [uri %q] [unique_id %q]", mr.ServerIPAddress_, mr.URI_, mr.TransactionID_)
+	uri := mr.URI_
+	if len(uri) > maxSizeLogMessage {
+		uri = uri[:maxSizeLogMessage]
+	}
+	fmt.Fprintf(log, " [hostname %q] [uri %q] [unique_id %q]", mr.ServerIPAddress_, uri, mr.TransactionID_)
 }
 
 func (mr MatchedRule) writeExtraRuleDetails(log *strings.Builder, matchData types.MatchData, n int) {
@@ -231,7 +256,12 @@ func (mr MatchedRule) matchData(log *strings.Builder, matchData types.MatchData)
 	log.WriteString(" matched ")
 	log.WriteString(value)
 	log.WriteString(" at ")
-	log.WriteString(matchData.Variable().Name())
+	name := matchData.Variable()
+	// A split ARGS half is logged under the variable the rule uses, as in MATCHED_VAR_NAME.
+	if md, ok := matchData.(*MatchData); ok && md.NameAs_ != variables.Unknown {
+		name = md.NameAs_
+	}
+	log.WriteString(name.Name())
 	if matchData.Key() != "" {
 		log.WriteString(":")
 		log.WriteString(matchData.Key())
@@ -243,19 +273,20 @@ func (mr MatchedRule) matchData(log *strings.Builder, matchData types.MatchData)
 // using the legacy Modsecurity syntax
 func (mr MatchedRule) AuditLog() string {
 	log := &strings.Builder{}
-	for _, matchData := range mr.MatchedDatas_ {
+	for n, matchData := range mr.MatchedDatas_ {
+		if n > maxExtraRuleDetails {
+			writeMatchesOmitted(log, len(mr.MatchedDatas_)-n)
+			break
+		}
 		fmt.Fprintf(log, "[client %q] ", mr.ClientIPAddress_)
-		switch {
-		case mr.Disruptive_:
+		if mr.Disruptive_ {
 			writeDisruptiveActionSpecificLog(log, mr)
-		default:
+		} else {
 			log.WriteString("Coraza: Warning. ")
 		}
-
 		mr.matchData(log, matchData)
 		mr.writeDetails(log, matchData)
 	}
-
 	return log.String()
 }
 
@@ -270,7 +301,6 @@ func (mr MatchedRule) ErrorLog() string {
 			break
 		}
 	}
-
 	if len(msg) > maxSizeLogMessage {
 		msg = msg[:maxSizeLogMessage]
 	}
@@ -278,25 +308,30 @@ func (mr MatchedRule) ErrorLog() string {
 	log := &strings.Builder{}
 
 	fmt.Fprintf(log, "[client %q] ", mr.ClientIPAddress_)
-	switch {
-	case mr.Disruptive_:
+	if mr.Disruptive_ {
 		writeDisruptiveActionSpecificLog(log, mr)
-	default:
+	} else {
 		log.WriteString("Coraza: Warning. ")
 	}
-
-	log.WriteString(msg)
+	// Escape like the quoted fields so request data cannot end the line or forge a field.
+	quoted := strconv.Quote(msg)
+	log.WriteString(quoted[1 : len(quoted)-1])
 	log.WriteString(" ")
 	mr.writeDetails(log, matchData)
 
+	extraDetails := 0
 	for n, matchData := range mr.MatchedDatas_ {
 		if n == 0 {
 			// Skipping first matchData, it has been just added to the log
 			continue
 		}
-
 		if matchData.Message() != "" || matchData.Data() != "" {
+			if extraDetails == maxExtraRuleDetails {
+				writeMatchesOmitted(log, len(mr.MatchedDatas_)-n)
+				break
+			}
 			mr.writeExtraRuleDetails(log, matchData, n)
+			extraDetails++
 		}
 	}
 

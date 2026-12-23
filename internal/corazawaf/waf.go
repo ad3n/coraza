@@ -53,34 +53,48 @@ const (
 // All WAF instance fields are immutable, if you update any
 // of them in runtime you might create concurrency issues
 type WAF struct {
-
-	// AuditLogWriterConfig is configuration of audit logging, populated by multiple directives and consumed by
-	// SecAuditLog.
-	AuditLogWriterConfig plugintypes.AuditLogConfig
+	txPool       sync.Pool
+	bodyCopyPool sync.Pool
 
 	// ruleGroup object, contains all rules and helpers
 	Rules RuleGroup
 
-	txPool       sync.Pool
-	bodyCopyPool sync.Pool
+	// If true, transactions will have access to the request body
+	RequestBodyAccess bool
 
-	// Used for the debug logger
-	Logger debuglog.Logger
+	// Request body page file limit
+	RequestBodyLimit int64
 
-	auditLogWriter plugintypes.AuditLogWriter
+	// Request body JSON recursive depth limit
+	RequestBodyJsonDepthLimit int
 
 	// Request body in memory limit
 	requestBodyInMemoryLimit *int64
 
-	ErrorLogCb func(rule types.MatchedRule)
+	// If true, transactions will have access to the response body
+	ResponseBodyAccess bool
 
-	// Contains the regular expression for relevant status audit logging
-	AuditLogRelevantStatus *regexp.Regexp
+	// Response body memory limit
+	ResponseBodyLimit int64
 
-	memoizer *memoize.Memoizer
+	// Response body JSON recursive depth limit
+	ResponseBodyJsonDepthLimit int
+
+	// Defines if rules are going to be evaluated
+	RuleEngine types.RuleEngineStatus
+
+	// Responses will only be loaded if mime is listed here.
+	// Nil means the default, text/plain and text/html; an empty list buffers no type.
+	ResponseBodyMimeTypes []string
 
 	// Web Application id, apps sharing the same id will share persistent collections
 	WebAppID string
+
+	// Add significant rule components to audit log
+	ComponentNames []string
+
+	// If true WAF engine will fail when remote rules cannot be loaded
+	AbortOnRemoteRulesFail bool
 
 	// Instructs the waf to change the Server response header
 	ServerSignature string
@@ -94,8 +108,30 @@ type WAF struct {
 	// Path to store data files (ex. cache)
 	DataDir string
 
+	// UploadKeepFiles controls whether uploaded files are kept after the transaction.
+	// On: always keep, Off: always delete (default), RelevantOnly: keep only if log-relevant rules matched (excluding nolog rules).
+	UploadKeepFiles types.UploadKeepFilesStatus
+	// UploadFileMode instructs the waf to set the file mode for uploaded files
+	UploadFileMode fs.FileMode
+	// UploadFileLimit is the maximum number (a count, not a size) of file parts of
+	// a multipart request body that are stored; zero means no limit
+	UploadFileLimit int
 	// UploadDir is the directory where the uploaded files will be stored
 	UploadDir string
+
+	// Request body in memory limit excluding the size of any files being transported in the request.
+	// TODO: SecRequestBodyNoFilesLimit directive is retrieving the value, but no logic based on it is implemented. See https://github.com/corazawaf/coraza/issues/896
+	RequestBodyNoFilesLimit int64
+
+	RequestBodyLimitAction types.BodyLimitAction
+
+	ResponseBodyLimitAction types.BodyLimitAction
+
+	// Values the operator wrote, kept when DetectionOnly forces ProcessPartial
+	// on the two fields above, for transactions switched to On by ctl:ruleEngine.
+	ConfiguredRequestBodyLimitAction  types.BodyLimitAction
+	ConfiguredResponseBodyLimitAction types.BodyLimitAction
+	DetectionOnlyOverrodeBodyLimits   bool
 
 	ArgumentSeparator string
 
@@ -107,78 +143,49 @@ type WAF struct {
 	// version on audit logs
 	ProducerConnectorVersion string
 
-	// Audit log format
-	AuditLogFormat string
+	// Used for the debug logger
+	Logger debuglog.Logger
 
-	// Responses will only be loaded if mime is listed here
-	ResponseBodyMimeTypes []string
-
-	// Add significant rule components to audit log
-	ComponentNames []string
-
-	// Array of logging parts to be used
-	AuditLogParts types.AuditLogParts
-
-	// Request body page file limit
-	RequestBodyLimit int64
-
-	// Request body JSON recursive depth limit
-	RequestBodyJsonDepthLimit int
-
-	// Response body memory limit
-	ResponseBodyLimit int64
-
-	// Response body JSON recursive depth limit
-	ResponseBodyJsonDepthLimit int
-
-	// Defines if rules are going to be evaluated
-	RuleEngine types.RuleEngineStatus
-
-	// UploadKeepFiles controls whether uploaded files are kept after the transaction.
-	// On: always keep, Off: always delete (default), RelevantOnly: keep only if log-relevant rules matched (excluding nolog rules).
-	UploadKeepFiles types.UploadKeepFilesStatus
-	// UploadFileLimit is the maximum size of the uploaded file to be stored
-	UploadFileLimit int
-
-	// Request body in memory limit excluding the size of any files being transported in the request.
-	// TODO: SecRequestBodyNoFilesLimit directive is retrieving the value, but no logic based on it is implemented. See https://github.com/corazawaf/coraza/issues/896
-	RequestBodyNoFilesLimit int64
-
-	RequestBodyLimitAction types.BodyLimitAction
-
-	ResponseBodyLimitAction types.BodyLimitAction
+	ErrorLogCb func(rule types.MatchedRule)
 
 	// Audit mode status
 	AuditEngine types.AuditEngineStatus
 
-	// Configures the maximum number of ARGS that will be accepted for processing.
-	ArgumentLimit int
+	// Array of logging parts to be used
+	AuditLogParts types.AuditLogParts
 
-	memoizerID uint64
-	closeOnce  gosync.Once
-	// UploadFileMode instructs the waf to set the file mode for uploaded files
-	UploadFileMode fs.FileMode
+	// Audit log format
+	AuditLogFormat string
 
-	// If true, transactions will have access to the request body
-	RequestBodyAccess bool
+	// Contains the regular expression for relevant status audit logging
+	AuditLogRelevantStatus *regexp.Regexp
 
-	// If true, transactions will have access to the response body
-	ResponseBodyAccess bool
+	auditLogWriter plugintypes.AuditLogWriter
 
-	// If true WAF engine will fail when remote rules cannot be loaded
-	AbortOnRemoteRulesFail bool
+	// AuditLogWriterConfig is configuration of audit logging, populated by multiple directives and consumed by
+	// SecAuditLog.
+	AuditLogWriterConfig plugintypes.AuditLogConfig
 
 	auditLogWriterInitialized bool
+
+	// Configures the maximum number of ARGS that will be accepted for processing.
+	ArgumentLimit int
 
 	// RxPreFilterEnabled controls whether the @rx operator uses
 	// literal pre-filtering. Set by the SecRxPreFilter directive.
 	RxPreFilterEnabled bool
+
+	memoizerID uint64
+	memoizer   *memoize.Memoizer
+	closeOnce  gosync.Once
 }
 
 // Options is used to pass options to the WAF instance
 type Options struct {
-	Context context.Context
+	// ID is the transaction unique ID. When empty, or when it contains a path
+	// separator or a control character, a random ID is generated.
 	ID      string
+	Context context.Context
 }
 
 // NewTransaction Creates a new initialized transaction for this WAF instance
@@ -192,12 +199,10 @@ func (w *WAF) NewTransaction() *Transaction {
 // NewTransactionWithOptions Creates a new initialized transaction for this WAF
 // instance with the provided options
 func (w *WAF) NewTransactionWithOptions(opts Options) *Transaction {
-	if !isValidTransactionID(opts.ID) {
-		w.Logger.Warn().Msg("Transaction ID contains a path separator or control character, generating a new one")
-		opts.ID = ""
-	}
-
 	if opts.ID == "" {
+		opts.ID = stringutils.RandomString(19)
+	} else if !isValidTransactionID(opts.ID) {
+		w.Logger.Warn().Msg("Transaction ID contains a path separator or control character, generating a new one")
 		opts.ID = stringutils.RandomString(19)
 	}
 
@@ -247,9 +252,12 @@ func (w *WAF) newTransaction(opts Options) *Transaction {
 	tx.lastPhase = 0
 	tx.ruleRemoveByID = nil
 	tx.ruleRemoveByIDRanges = nil
+	tx.multiphaseMissed = nil
+
 	tx.Skip = 0
 	tx.AllowType = 0
 	tx.Capture = false
+
 	tx.WAF = w
 	tx.debugLogger = w.Logger.With(debuglog.Str("tx_id", tx.id))
 	tx.Timestamp = time.Now().UnixNano()
@@ -278,14 +286,8 @@ func (w *WAF) newTransaction(opts Options) *Transaction {
 		})
 
 		tx.variables = *NewTransactionVariables()
-		tx.transformationCache = map[transformationKey]transformationValue{}
 		tx.stopWatches = make(map[types.RulePhase]int64)
-	}
-
-	// set capture variables
-	for i := range 11 {
-		is := strconv.Itoa(i)
-		tx.variables.tx.Set(is, []string{""})
+		tx.transformationCache = map[transformationKey]transformationValue{}
 	}
 
 	// Some defaults
@@ -297,9 +299,12 @@ func (w *WAF) newTransaction(opts Options) *Transaction {
 	tx.variables.multipartDataAfter.Set("0")
 	tx.variables.multipartDuplicatePartHeader.Set("0")
 	tx.variables.multipartInvalidQuoting.Set("0")
+	tx.variables.multipartFileLimitExceeded.Set("0")
 	tx.variables.outboundDataError.Set("0")
 	tx.variables.reqbodyError.Set("0")
 	tx.variables.reqbodyProcessorError.Set("0")
+	tx.variables.resBodyError.Set("0")
+	tx.variables.resBodyProcessorError.Set("0")
 	tx.variables.requestBodyLength.Set("0")
 	tx.variables.duration.Set("0")
 	tx.variables.highestSeverity.Set(strconv.Itoa(defaultHighestSeverity))
@@ -356,7 +361,7 @@ func NewWAF() *WAF {
 	waf := &WAF{
 		// Initializing pool for transactions
 		txPool:       sync.NewPool(func() any { return new(Transaction) }),
-		bodyCopyPool: sync.NewPool(func() any { return new(bodyCopyState{}) }),
+		bodyCopyPool: sync.NewPool(func() any { return new(bodyCopyState) }),
 		// These defaults are unavoidable as they are zero values for the variables
 		RuleEngine:                 types.RuleEngineOn,
 		RequestBodyAccess:          false,
@@ -370,15 +375,19 @@ func NewWAF() *WAF {
 		auditLogWriter:             logWriter,
 		auditLogWriterInitialized:  false,
 		AuditLogWriterConfig:       auditlog.NewConfig(),
+		// Same default as documented on SecAuditLogParts in internal/seclang/directives.go.
 		AuditLogParts: types.AuditLogParts{
+			types.AuditLogPartHeader,
 			types.AuditLogPartRequestHeaders,
 			types.AuditLogPartRequestBody,
 			types.AuditLogPartResponseHeaders,
 			types.AuditLogPartAuditLogTrailer,
+			types.AuditLogPartEndMarker,
 		},
 		AuditLogFormat:     "Native",
 		Logger:             logger,
 		ArgumentLimit:      1000,
+		UploadFileLimit:    100,
 		RxPreFilterEnabled: defaultRxPreFilterEnabled,
 	}
 
@@ -497,12 +506,11 @@ func (w *WAF) Validate() error {
 		return errors.New("response body json depth limit should be bigger than 0")
 	}
 
-	switch {
-	case environment.HasAccessToFS:
+	if environment.HasAccessToFS {
 		if w.UploadKeepFiles != types.UploadKeepFilesOff && w.UploadDir == "" {
 			return errors.New("SecUploadDir is required when SecUploadKeepFiles is enabled")
 		}
-	default:
+	} else {
 		if w.UploadKeepFiles != types.UploadKeepFilesOff {
 			return errors.New("SecUploadKeepFiles requires filesystem access, which is not available in this build")
 		}

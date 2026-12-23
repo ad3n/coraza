@@ -5,6 +5,7 @@ package corazawaf
 
 import (
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/ad3n/coraza/v3/internal/corazatypes"
@@ -17,8 +18,8 @@ import (
 // It is not concurrent safe, so it's not recommended to use it
 // after compilation
 type RuleGroup struct {
-	observer func(rule types.RuleMetadata)
 	rules    []Rule
+	observer func(rule types.RuleMetadata)
 }
 
 // Add a rule to the collection
@@ -29,39 +30,25 @@ func (rg *RuleGroup) Add(rule *Rule) error {
 		return nil
 	}
 
-	switch {
-	case shouldDoMandatoryRuleIdCheck:
+	if shouldDoMandatoryRuleIdCheck {
 		// rule id is mandatory and must be unique ID for all SecRule/SecAction.
 		if rule.SecMark_ == "" { // means its SecRule/SecAction
 			if rule.ID_ == 0 {
 				return fmt.Errorf("rule id is missing, rule residing in file %s at line %d", rule.File_, rule.Line_)
 			}
-
 			if rg.FindByID(rule.ID_) != nil {
 				return fmt.Errorf("duplicated rule id %d", rule.ID_)
 			}
 		}
-	default:
+	} else {
 		// rule id is not mandatory, but if it is set, it must be unique ID
 		if rule.ID_ != 0 && rg.FindByID(rule.ID_) != nil {
 			return fmt.Errorf("duplicated rule id %d", rule.ID_)
 		}
 	}
 
-	numInferred := 0
+	// Phases inferred from the variables are set by Rule.AddVariable
 	rule.set(rule.Phase_)
-	for _, v := range rule.variables {
-		min := minPhase(v.Variable)
-		switch {
-		case min != types.PhaseUnknown:
-			// We infer the earliest phase a variable used by the rule may be evaluated for use when
-			// multiphase evaluation is enabled
-			rule.set(min)
-			numInferred++
-		default:
-			rule.withPhaseUnknownVariable = true
-		}
-	}
 
 	rg.rules = append(rg.rules, *rule)
 
@@ -82,10 +69,11 @@ func (rg *RuleGroup) GetRules() []Rule {
 	return rg.rules
 }
 
-// FindByID return a Rule with the requested Id
+// FindByID return a Rule with the requested Id.
+// A SecMarker and the landing point of a removed rule are not rules and are never returned.
 func (rg *RuleGroup) FindByID(id int) *Rule {
 	for i, r := range rg.rules {
-		if r.ID_ == id {
+		if r.ID_ == id && r.SecMark_ == "" {
 			return &rg.rules[i]
 		}
 	}
@@ -112,51 +100,84 @@ func (rg *RuleGroup) DiscardPendingChain() {
 
 // DeleteByID removes a rule by its ID
 func (rg *RuleGroup) DeleteByID(id int) {
-	for i, r := range rg.rules {
-		if r.ID_ == id {
-			rg.rules = append(rg.rules[:i], rg.rules[i+1:]...)
-			return
+	removed := false
+	rg.remove(func(r *Rule) bool {
+		// Only the first one: ids are unique, except for rules without an id.
+		if removed || r.ID_ != id {
+			return false
 		}
-	}
+		removed = true
+		return true
+	})
 }
 
 // DeleteByRange removes rules by their ID in a range
 func (rg *RuleGroup) DeleteByRange(start, end int) {
-	var kept []Rule
-	for _, r := range rg.rules {
-		if r.ID_ < start || r.ID_ > end {
-			kept = append(kept, r)
-		}
-	}
-	rg.rules = kept
+	rg.remove(func(r *Rule) bool {
+		return r.ID_ >= start && r.ID_ <= end
+	})
 }
 
 // DeleteByMsg deletes rules with the given message.
 // Rules without a msg action are kept.
 func (rg *RuleGroup) DeleteByMsg(msg string) {
-	var kept []Rule
-	for _, r := range rg.rules {
-		if r.Msg == nil || r.Msg.String() != msg {
-			kept = append(kept, r)
-		}
-	}
-	rg.rules = kept
+	rg.remove(func(r *Rule) bool {
+		return r.Msg != nil && r.Msg.String() == msg
+	})
 }
 
 // DeleteByTag deletes rules with the given tag.
 func (rg *RuleGroup) DeleteByTag(tag string) {
-	var kept []Rule
-	for _, r := range rg.rules {
-		if !utils.InSlice(tag, r.Tags_) {
-			kept = append(kept, r)
+	rg.remove(func(r *Rule) bool {
+		return utils.InSlice(tag, r.Tags_)
+	})
+}
+
+// remove takes the rules selected by selected out of the group. A SecMarker is never
+// removed. A removed rule that has an id leaves a landing point, see landingPoint.
+func (rg *RuleGroup) remove(selected func(r *Rule) bool) {
+	kept := make([]Rule, 0, len(rg.rules))
+	for i := range rg.rules {
+		r := &rg.rules[i]
+		switch {
+		case r.SecMark_ != "" || !selected(r):
+			kept = append(kept, *r)
+		case r.ID_ != noID:
+			kept = append(kept, landingPoint(r))
 		}
 	}
 	rg.rules = kept
 }
 
-// Count returns the count of rules
+// removedRulePhase is the phase of a landing point. No phase is evaluated with it,
+// so the phase check in Eval passes over a landing point without evaluating it.
+const removedRulePhase types.RulePhase = -1
+
+// landingPoint returns the entry that takes the place of the removed rule r, so that
+// a skipAfter naming r's id still ends where r was. Without it the skip would never find
+// its target and would pass over every remaining rule of the phase. The entry is a
+// marker named after r's id: Eval already matches the skipAfter target against marker
+// names before any phase check, and neither a removal nor an update by id reaches a
+// marker. Its phase is never evaluated, so outside a skip Eval passes over it at the
+// phase check. A rule without an id cannot be a skipAfter target and needs none.
+func landingPoint(r *Rule) Rule {
+	lp := NewRule()
+	lp.SecMark_ = strconv.Itoa(r.ID_)
+	lp.Phase_ = removedRulePhase
+	lp.File_ = r.File_
+	lp.Line_ = r.Line_
+	return *lp
+}
+
+// Count returns the count of rules. The landing points left by removed rules are not rules.
 func (rg *RuleGroup) Count() int {
-	return len(rg.rules)
+	count := 0
+	for i := range rg.rules {
+		if rg.rules[i].Phase_ != removedRulePhase {
+			count++
+		}
+	}
+	return count
 }
 
 // Eval rules for the specified phase, between 1 and 5
@@ -172,80 +193,65 @@ func (rg *RuleGroup) Eval(phase types.RulePhase, tx *Transaction) bool {
 
 	tx.lastPhase = phase
 	usedRules := 0
-	ts := time.Now().UnixNano()
+	now := time.Now()
+	ts := now.UnixNano()
+	tx.refreshTimeVariables(now)
 	// The previous phase emptied the cache when it ended, see below.
 	transformationCache := tx.transformationCache
-	// The logging phase always runs, as in ModSecurity: a plain allow issued in an
+	tx.variables.transformationCacheBytes = 0
+	// The logging phase always runs, as in ModSecurity: an allow issued in an
 	// earlier phase skips the remaining request and response phases, not this one.
 	// An allow issued by a logging phase rule still stops the rest of the phase.
-	if phase == types.PhaseLogging && tx.AllowType == corazatypes.AllowTypeAll {
+	if phase == types.PhaseLogging && tx.AllowType != corazatypes.AllowTypeUnset {
 		tx.DebugLogger().Debug().
 			Msg("Evaluating logging phase despite allow action")
 		tx.AllowType = corazatypes.AllowTypeUnset
 	}
+	// stoppedAt is the index of the first rule a break below leaves unvisited.
+	stoppedAt := len(rg.rules)
 RulesLoop:
 	for i := range rg.rules {
 		r := &rg.rules[i]
 		// if there is already an interruption and the phase isn't logging
 		// we break the loop
 		if tx.IsInterrupted() && phase != types.PhaseLogging {
+			stoppedAt = i
 			break RulesLoop
 		}
-
-		// Rules with phase 0 will always run
-		if r.Phase_ != 0 && r.Phase_ != phase {
-			// Execute the rule in inferred phases too if multiphase evaluation is enabled
-			// For chained rules, inferredPhases is not relevant, we rather have to run from minimal potentially
-			// matchable phase up to the rule's defined phase (chainMinPhase <= phase <= Phase_)
-			// If it is not reached, we skip the whole chain, there is no chance to match it.
-			if !multiphaseEvaluation ||
-				(!r.HasChain && !r.has(phase)) ||
-				(r.HasChain && phase < r.chainMinPhase) ||
-				(r.HasChain && !r.hasOrMinor(phase) && !r.withPhaseUnknownVariable) ||
-				(r.HasChain && phase > r.Phase_) {
-				continue
-			}
-		}
-
-		// we skip the rule in case it's in the excluded list
-		if _, skip := tx.ruleRemoveByID[r.ID_]; skip {
-			tx.DebugLogger().Debug().
-				Int("rule_id", r.ID_).
-				Msg("Skipping rule")
-			continue RulesLoop
-		}
-
-		for _, rng := range tx.ruleRemoveByIDRanges {
-			if r.ID_ >= rng[0] && r.ID_ <= rng[1] {
-				tx.DebugLogger().Debug().
-					Int("rule_id", r.ID_).
-					Msg("Skipping rule")
-				continue RulesLoop
-			}
-		}
-
-		// we always evaluate secmarkers
+		// With multiphase evaluation, r may be a later phase rule that runs early
+		// here, for the variables that are ready (see runsEarly).
+		early := r.runsEarly(phase)
+		// The target is a SecMarker or a rule id; check it before the phase and removal filters
 		if tx.SkipAfter != "" {
-			switch r.SecMark_ {
-			case tx.SkipAfter:
+			if r.SecMark_ == tx.SkipAfter || (r.ID_ != noID && r.LogID_ == tx.SkipAfter) {
 				tx.SkipAfter = ""
-			default:
+			} else {
 				tx.DebugLogger().Debug().
 					Int("rule_id", r.ID_).
 					Str("skip_after", tx.SkipAfter).
 					Str("secmarker", r.SecMark_).
 					Msg("Skipping rule because of SkipAfter")
 			}
-
+			// The target is skipped too.
+			if early {
+				tx.markMissed(r, phase)
+			}
+			continue
+		}
+		// Rules with phase 0 will always run
+		if r.Phase_ != 0 && r.Phase_ != phase && !early {
 			continue
 		}
 
-		if tx.Skip > 0 {
-			tx.Skip--
+		// A skip counts the rules of this phase; a rule running early is not one of them.
+		if tx.Skip > 0 && !early {
+			// A SecMarker is not a rule: it is passed over without using up the skip count
+			if r.SecMark_ == "" {
+				tx.Skip--
+			}
 			// Skipping rule
 			continue
 		}
-
 		switch tx.AllowType {
 		case corazatypes.AllowTypeUnset:
 			// No action needed
@@ -255,6 +261,7 @@ RulesLoop:
 			tx.DebugLogger().Debug().
 				Int("phase", int(phase)).
 				Msg("Skipping phase because of allow phase action")
+			stoppedAt = i
 			break RulesLoop
 		case corazatypes.AllowTypeRequest:
 			// Allow request requires skipping all rules of any request phase.
@@ -265,12 +272,13 @@ RulesLoop:
 				Msg("Skipping phase because of allow request action")
 			if phase == types.PhaseRequestHeaders {
 				// tx.AllowType is not resetted because another request phase might be called
+				stoppedAt = i
 				break RulesLoop
 			}
-
 			if phase == types.PhaseRequestBody {
 				// // tx.AllowType is resetted, currently PhaseRequestBody is the last request phase
 				tx.AllowType = corazatypes.AllowTypeUnset
+				stoppedAt = i
 				break RulesLoop
 			}
 		case corazatypes.AllowTypeAll:
@@ -282,7 +290,30 @@ RulesLoop:
 				break RulesLoop
 			}
 			if r.Phase_ != types.PhaseLogging {
+				if early {
+					tx.markMissed(r, phase)
+				}
 				continue RulesLoop
+			}
+		}
+
+		// we skip the rule in case it's in the excluded list. Checked after skip handling,
+		// so a removed rule still counts for skip. ID 0 names no rule (markers and id-less
+		// rules share it), and removing a marker would leave a skipAfter without its end.
+		if r.ID_ != noID {
+			if _, skip := tx.ruleRemoveByID[r.ID_]; skip {
+				tx.DebugLogger().Debug().
+					Int("rule_id", r.ID_).
+					Msg("Skipping rule")
+				continue RulesLoop
+			}
+			for _, rng := range tx.ruleRemoveByIDRanges {
+				if r.ID_ >= rng[0] && r.ID_ <= rng[1] {
+					tx.DebugLogger().Debug().
+						Int("rule_id", r.ID_).
+						Msg("Skipping rule")
+					continue RulesLoop
+				}
 			}
 		}
 
@@ -321,6 +352,14 @@ RulesLoop:
 			break RulesLoop
 		}
 	}
+	// Rules left unvisited by an allow or an interruption did not run early either.
+	if multiphaseEvaluation {
+		for i := stoppedAt; i < len(rg.rules); i++ {
+			if r := &rg.rules[i]; r.runsEarly(phase) {
+				tx.markMissed(r, phase)
+			}
+		}
+	}
 	tx.DebugLogger().Debug().
 		Int("phase", int(phase)).
 		Msg("Finished phase")
@@ -331,9 +370,11 @@ RulesLoop:
 	if tx.AllowType == corazatypes.AllowTypePhase {
 		tx.AllowType = corazatypes.AllowTypeUnset
 	}
-
 	// Reset Skip counter at the end of each phase. Skip actions work only within the current processing phase
 	tx.Skip = 0
+	// Same for skipAfter: a marker not reached in this phase must not skip later phases
+	tx.SkipAfter = ""
+
 	tx.resetRuleFieldValues()
 
 	// The cache is only valid within a phase, and its entries keep every transformed

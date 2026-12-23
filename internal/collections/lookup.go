@@ -6,9 +6,9 @@ package collections
 import (
 	"regexp"
 	"strconv"
-	"strings"
 
 	"github.com/ad3n/coraza/v3/collection"
+	utils "github.com/ad3n/coraza/v3/internal/strings"
 	"github.com/ad3n/coraza/v3/types"
 	"github.com/ad3n/coraza/v3/types/variables"
 )
@@ -61,24 +61,33 @@ func AppendFieldValues(dst []FieldValue, col collection.Collection, key string, 
 }
 
 func (c *Map) appendFieldValues(dst []FieldValue, key string, rx *regexp.Regexp, variable variables.RuleVariable, names bool) []FieldValue {
-	if len(c.data) == 0 {
+	if len(c.data) == 0 && len(c.aliases) == 0 {
 		return dst
 	}
 
 	if rx == nil && key != "" {
 		if !names && !c.isCaseSensitive {
-			key = strings.ToLower(key)
+			key = utils.ToLower(key)
 		}
 
-		return appendValues(dst, c.data[key], variable, names)
+		dst = appendValues(dst, c.data[key], variable, names)
+		return appendValues(dst, c.aliases[key], variable, names)
 	}
 
-	for k, values := range c.data {
-		if rx == nil || rx.MatchString(k) {
+	for _, k := range c.keys {
+		values := c.data[k]
+		if rx == nil || utils.MatchKeyRegex(rx, k) {
 			dst = appendValues(dst, values, variable, names)
 		}
 	}
 
+	if names || rx != nil {
+		for k, values := range c.aliases {
+			if rx == nil || utils.MatchKeyRegex(rx, k) {
+				dst = appendValues(dst, values, variable, names)
+			}
+		}
+	}
 	return dst
 }
 
