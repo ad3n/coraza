@@ -20,6 +20,7 @@
 package auditlog
 
 import (
+	"bytes"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -57,9 +58,12 @@ func (nativeFormatter) Format(al plugintypes.AuditLog) ([]byte, error) {
 		return nil, nil
 	}
 
-	boundaryPrefix := fmt.Sprintf("--%s-", utils.RandomString(16))
+	tx := al.Transaction()
+	boundaryPrefix := "--" + utils.RandomString(16) + "-"
 
-	var res strings.Builder
+	var res bytes.Buffer
+	res.Grow(min(len(al.Parts()), 8) * 128)
+	var number [20]byte
 
 	for _, part := range al.Parts() {
 		res.WriteString(boundaryPrefix)
@@ -72,22 +76,30 @@ func (nativeFormatter) Format(al plugintypes.AuditLog) ([]byte, error) {
 		case types.AuditLogPartHeader:
 			// Part A: Audit log header containing only the timestamp and transaction info line
 			// Note: Part A does not have an empty line separator after it
-			_, _ = fmt.Fprintf(&res, "[%s] %s %s %d %s %d\n",
-				al.Transaction().Timestamp(), logEscaper.Replace(al.Transaction().ID()),
-				logEscaper.Replace(al.Transaction().ClientIP()), al.Transaction().ClientPort(),
-				logEscaper.Replace(al.Transaction().HostIP()), al.Transaction().HostPort())
+			res.WriteByte('[')
+			res.WriteString(tx.Timestamp())
+			res.WriteString("] ")
+			res.WriteString(logEscaper.Replace(tx.ID()))
+			res.WriteByte(' ')
+			res.WriteString(logEscaper.Replace(tx.ClientIP()))
+			res.WriteByte(' ')
+			res.Write(strconv.AppendInt(number[:0], int64(tx.ClientPort()), 10))
+			res.WriteByte(' ')
+			res.WriteString(logEscaper.Replace(tx.HostIP()))
+			res.WriteByte(' ')
+			res.Write(strconv.AppendInt(number[:0], int64(tx.HostPort()), 10))
+			res.WriteByte('\n')
 			addSeparator = false
 		case types.AuditLogPartRequestHeaders:
 			// Part B: Request headers
-			if al.Transaction().HasRequest() {
-				_, _ = fmt.Fprintf(
-					&res,
-					"%s %s %s",
-					logEscaper.Replace(al.Transaction().Request().Method()),
-					logEscaper.Replace(al.Transaction().Request().URI()),
-					logEscaper.Replace(al.Transaction().Request().Protocol()),
-				)
-				for k, vv := range al.Transaction().Request().Headers() {
+			if tx.HasRequest() {
+				request := tx.Request()
+				res.WriteString(logEscaper.Replace(request.Method()))
+				res.WriteByte(' ')
+				res.WriteString(logEscaper.Replace(request.URI()))
+				res.WriteByte(' ')
+				res.WriteString(logEscaper.Replace(request.Protocol()))
+				for k, vv := range request.Headers() {
 					for _, v := range vv {
 						res.WriteByte('\n')
 						res.WriteString(logEscaper.Replace(k))
@@ -99,34 +111,39 @@ func (nativeFormatter) Format(al plugintypes.AuditLog) ([]byte, error) {
 			}
 		case types.AuditLogPartRequestBody:
 			// Part C: Request body
-			if al.Transaction().HasRequest() {
-				if body := al.Transaction().Request().Body(); body != "" {
+			if tx.HasRequest() {
+				if body := tx.Request().Body(); body != "" {
 					res.WriteString(logEscaper.Replace(body))
 					res.WriteByte('\n')
 				}
 			}
 		case types.AuditLogPartIntermediaryResponseBody:
 			// Part E: Intermediary response body
-			if al.Transaction().HasResponse() {
-				if body := al.Transaction().Response().Body(); body != "" {
+			if tx.HasResponse() {
+				if body := tx.Response().Body(); body != "" {
 					res.WriteString(logEscaper.Replace(body))
 					res.WriteByte('\n')
 				}
 			}
 		case types.AuditLogPartResponseHeaders:
 			// Part F: Response headers
-			if al.Transaction().HasResponse() {
+			if tx.HasResponse() {
 				// Write status line: HTTP/1.1 200 OK
-				protocol := al.Transaction().Response().Protocol()
+				protocol := tx.Response().Protocol()
 				if protocol == "" {
 					protocol = "HTTP/1.1"
 				}
-				status := al.Transaction().Response().Status()
+				status := tx.Response().Status()
 				statusText := http.StatusText(status)
-				_, _ = fmt.Fprintf(&res, "%s %d %s\n", logEscaper.Replace(protocol), status, statusText)
+				res.WriteString(logEscaper.Replace(protocol))
+				res.WriteByte(' ')
+				res.Write(strconv.AppendInt(number[:0], int64(status), 10))
+				res.WriteByte(' ')
+				res.WriteString(statusText)
+				res.WriteByte('\n')
 
 				// Write headers
-				for k, vv := range al.Transaction().Response().Headers() {
+				for k, vv := range tx.Response().Headers() {
 					for _, v := range vv {
 						res.WriteString(logEscaper.Replace(k))
 						res.WriteString(": ")
@@ -137,7 +154,7 @@ func (nativeFormatter) Format(al plugintypes.AuditLog) ([]byte, error) {
 			}
 		case types.AuditLogPartAuditLogTrailer:
 			// Part H: Audit log trailer
-			if ids, ok := al.Transaction().Producer().(producerWithIDs); ok {
+			if ids, ok := tx.Producer().(producerWithIDs); ok {
 				if id := ids.WebAppID(); id != "" {
 					res.WriteString("WebApp-Info: " + strconv.Quote(id) + ` "-" "-"` + "\n")
 				}
@@ -155,8 +172,8 @@ func (nativeFormatter) Format(al plugintypes.AuditLog) ([]byte, error) {
 		case types.AuditLogPartUploadedFiles:
 			// Part J: Uploaded files information
 			// Format matches ModSecurity v2: index,size,"filename","content_type"
-			if al.Transaction().HasRequest() {
-				files := al.Transaction().Request().Files()
+			if tx.HasRequest() {
+				files := tx.Request().Files()
 				var totalSize int64
 				for i, file := range files {
 					contentType := file.Mime()
@@ -169,7 +186,9 @@ func (nativeFormatter) Format(al plugintypes.AuditLog) ([]byte, error) {
 						strconv.Quote(contentType))
 					totalSize += file.Size()
 				}
-				_, _ = fmt.Fprintf(&res, "Total,%d\n", totalSize)
+				res.WriteString("Total,")
+				res.Write(strconv.AppendInt(number[:0], totalSize, 10))
+				res.WriteByte('\n')
 			}
 		case types.AuditLogPartRulesMatched:
 			// Part K: Matched rules
@@ -190,7 +209,7 @@ func (nativeFormatter) Format(al plugintypes.AuditLog) ([]byte, error) {
 		}
 	}
 
-	return []byte(res.String()), nil
+	return res.Bytes(), nil
 }
 
 func (nativeFormatter) MIME() string {

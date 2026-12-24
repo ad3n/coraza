@@ -10,6 +10,7 @@ import (
 
 	"github.com/ad3n/coraza/v3/collection"
 	"github.com/ad3n/coraza/v3/experimental/plugins/plugintypes"
+	"github.com/ad3n/coraza/v3/internal/corazatypes"
 	utils "github.com/ad3n/coraza/v3/internal/strings"
 	"github.com/ad3n/coraza/v3/types"
 	"github.com/ad3n/coraza/v3/types/variables"
@@ -93,7 +94,7 @@ func (m *macro) expandMany(tx plugintypes.TransactionState, previous string, blo
 			}
 		}
 
-		if n > 1 && previous != "" && sameExpansion(previous, parts[:n]) {
+		if n > 1 && previous != "" && utils.EqualParts(previous, parts[:n]) {
 			return previous
 		}
 
@@ -121,19 +122,6 @@ func (m *macro) expandMany(tx plugintypes.TransactionState, previous string, blo
 	return res.String()
 }
 
-func sameExpansion(previous string, parts []string) bool {
-	for _, part := range parts {
-		rest, ok := strings.CutPrefix(previous, part)
-		if !ok {
-			return false
-		}
-
-		previous = rest
-	}
-
-	return previous == ""
-}
-
 // firstGetter is implemented by collections that can return one value without copying all of them.
 type firstGetter interface {
 	GetFirst(key string) (string, bool)
@@ -145,7 +133,7 @@ func expandToken(tx plugintypes.TransactionState, token macroToken) string {
 	}
 
 	// An unset variable expands to the empty string, as in ModSecurity v2 and v3
-	tx.DebugLogger().Debug().Str("variable", token.variable.Name()).Str("key", token.key).Msg("key not found in collection, expanding to the empty string")
+	corazatypes.DebugEvent(tx).Str("variable", token.variable.Name()).Str("key", token.key).Msg("key not found in collection, expanding to the empty string")
 	return ""
 }
 

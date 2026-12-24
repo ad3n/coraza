@@ -11,15 +11,19 @@ import (
 	"github.com/ad3n/coraza/v3/internal/corazatypes"
 	utils "github.com/ad3n/coraza/v3/internal/strings"
 	"github.com/ad3n/coraza/v3/types"
+	"github.com/ad3n/coraza/v3/types/variables"
 )
+
+type txMatchName struct{ name, folded string }
 
 // RuleGroup is a collection of rules
 // It contains all helpers required to manage the rules
 // It is not concurrent safe, so it's not recommended to use it
 // after compilation
 type RuleGroup struct {
-	rules    []Rule
+	txNames  map[string]txMatchName
 	observer func(rule types.RuleMetadata)
+	rules    []Rule
 }
 
 // Add a rule to the collection
@@ -51,6 +55,23 @@ func (rg *RuleGroup) Add(rule *Rule) error {
 	rule.set(rule.Phase_)
 
 	rg.rules = append(rg.rules, *rule)
+	for _, v := range rule.variables {
+		if v.Variable != variables.TX || v.KeyRx != nil || v.KeyStr == "" || len(v.KeyStr) > 128 || len(rg.txNames) >= 256 {
+			continue
+		}
+
+		if _, exists := rg.txNames[v.KeyStr]; exists {
+			continue
+		}
+
+		if rg.txNames == nil {
+			rg.txNames = make(map[string]txMatchName)
+		}
+
+		const prefix = "TX:"
+		name := prefix + v.KeyStr
+		rg.txNames[name[len(prefix):]] = txMatchName{name, utils.ToLower(name)}
+	}
 
 	if rg.observer != nil {
 		rg.observer(rule)
@@ -187,7 +208,7 @@ func (rg *RuleGroup) Count() int {
 // (in every phase, logging included).
 // Returns true if transaction is disrupted
 func (rg *RuleGroup) Eval(phase types.RulePhase, tx *Transaction) bool {
-	tx.DebugLogger().Debug().
+	tx.debugLogger.Debug().
 		Int("phase", int(phase)).
 		Msg("Evaluating phase")
 
@@ -198,12 +219,14 @@ func (rg *RuleGroup) Eval(phase types.RulePhase, tx *Transaction) bool {
 	tx.refreshTimeVariables(now)
 	// The previous phase emptied the cache when it ended, see below.
 	transformationCache := tx.transformationCache
-	tx.variables.transformationCacheBytes = 0
+	tx.variables.phaseCache.Reset()
+	tx.variables.transformText.ShareShortStorage(&tx.matchText)
+
 	// The logging phase always runs, as in ModSecurity: an allow issued in an
 	// earlier phase skips the remaining request and response phases, not this one.
 	// An allow issued by a logging phase rule still stops the rest of the phase.
 	if phase == types.PhaseLogging && tx.AllowType != corazatypes.AllowTypeUnset {
-		tx.DebugLogger().Debug().
+		tx.debugLogger.Debug().
 			Msg("Evaluating logging phase despite allow action")
 		tx.AllowType = corazatypes.AllowTypeUnset
 	}
@@ -226,7 +249,7 @@ RulesLoop:
 			if r.SecMark_ == tx.SkipAfter || (r.ID_ != noID && r.LogID_ == tx.SkipAfter) {
 				tx.SkipAfter = ""
 			} else {
-				tx.DebugLogger().Debug().
+				tx.debugLogger.Debug().
 					Int("rule_id", r.ID_).
 					Str("skip_after", tx.SkipAfter).
 					Str("secmarker", r.SecMark_).
@@ -258,7 +281,7 @@ RulesLoop:
 		case corazatypes.AllowTypePhase:
 			// Allow phase requires skipping all rules of the current phase.
 			// It is done by breaking the loop and resetting AllowType for the next phase right after the loop.
-			tx.DebugLogger().Debug().
+			tx.debugLogger.Debug().
 				Int("phase", int(phase)).
 				Msg("Skipping phase because of allow phase action")
 			stoppedAt = i
@@ -267,7 +290,7 @@ RulesLoop:
 			// Allow request requires skipping all rules of any request phase.
 			// It is done by breaking the loop only if in a request phase (1 or 2)
 			// and resetting AllowType once the request phases are over (after request body phase)
-			tx.DebugLogger().Debug().
+			tx.debugLogger.Debug().
 				Int("phase", int(phase)).
 				Msg("Skipping phase because of allow request action")
 			if phase == types.PhaseRequestHeaders {
@@ -302,14 +325,14 @@ RulesLoop:
 		// rules share it), and removing a marker would leave a skipAfter without its end.
 		if r.ID_ != noID {
 			if _, skip := tx.ruleRemoveByID[r.ID_]; skip {
-				tx.DebugLogger().Debug().
+				tx.debugLogger.Debug().
 					Int("rule_id", r.ID_).
 					Msg("Skipping rule")
 				continue RulesLoop
 			}
 			for _, rng := range tx.ruleRemoveByIDRanges {
 				if r.ID_ >= rng[0] && r.ID_ <= rng[1] {
-					tx.DebugLogger().Debug().
+					tx.debugLogger.Debug().
 						Int("rule_id", r.ID_).
 						Msg("Skipping rule")
 					continue RulesLoop
@@ -345,7 +368,7 @@ RulesLoop:
 		// Only a rule can turn the engine off, and Eval is never entered with the engine off,
 		// so checking after each evaluated rule is enough.
 		if tx.IsRuleEngineOff() {
-			tx.DebugLogger().Debug().
+			tx.debugLogger.Debug().
 				Int("phase", int(phase)).
 				Int("rule_id", r.ID_).
 				Msg("Rule engine turned off by this rule, skipping the remaining rules")
@@ -360,7 +383,7 @@ RulesLoop:
 			}
 		}
 	}
-	tx.DebugLogger().Debug().
+	tx.debugLogger.Debug().
 		Int("phase", int(phase)).
 		Msg("Finished phase")
 
@@ -377,6 +400,7 @@ RulesLoop:
 
 	tx.resetRuleFieldValues()
 	tx.variables.transformText.Reset()
+	tx.variables.phaseCache.Reset()
 
 	// The cache is only valid within a phase, and its entries keep every transformed
 	// value alive. Empty it now rather than when the next phase starts: a connector
@@ -428,7 +452,19 @@ type transformationKey struct {
 	transformationsID int
 }
 
+// Prefix IDs are nonnegative. A negative ID groups 64 successful
+// prefixes that returned the original input without an error.
+func (k transformationKey) identityGroup() transformationKey {
+	k.transformationsID = -1 - k.transformationsID/64
+	return k
+}
+
+func (k transformationKey) identityBit() uint64 {
+	return uint64(1) << (k.transformationsID % 64)
+}
+
 type transformationValue struct {
-	arg  string
-	errs []error
+	arg       string
+	errs      []error
+	unchanged uint64
 }

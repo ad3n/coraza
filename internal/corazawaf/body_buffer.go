@@ -170,7 +170,13 @@ func (br *BodyBuffer) Reset() error {
 	for _, r := range br.readers {
 		r.Close()
 	}
-	br.readers = nil
+	// Reuse only the list. Callers can still hold the closed readers.
+	if cap(br.readers) <= 8 {
+		clear(br.readers)
+		br.readers = br.readers[:0]
+	} else {
+		br.readers = nil
+	}
 
 	br.buffer.Reset()
 	br.length = 0

@@ -5,7 +5,6 @@ package collections
 
 import (
 	"regexp"
-	"strconv"
 
 	"github.com/ad3n/coraza/v3/collection"
 	utils "github.com/ad3n/coraza/v3/internal/strings"
@@ -18,7 +17,7 @@ type FieldValue struct {
 	Variable   variables.RuleVariable
 }
 
-func AppendFieldValues(dst []FieldValue, col collection.Collection, key string, rx *regexp.Regexp) []FieldValue {
+func AppendFieldValues(dst []FieldValue, col collection.Collection, key string, rx *regexp.Regexp, blocks *utils.TextBlocks) []FieldValue {
 	switch c := col.(type) {
 	case *Single:
 		return append(dst, FieldValue{Variable: c.variable, Value: c.data})
@@ -29,7 +28,7 @@ func AppendFieldValues(dst []FieldValue, col collection.Collection, key string, 
 	case *NamedCollectionNames:
 		return c.collection.appendFieldValues(dst, key, rx, c.variable, true)
 	case *SizeCollection:
-		return append(dst, FieldValue{Variable: c.variable, Value: strconv.Itoa(c.size())})
+		return append(dst, FieldValue{Variable: c.variable, Value: blocks.Decimal(int64(c.size()))})
 	case *ConcatKeyed:
 		for _, part := range c.data {
 			switch part := part.(type) {
@@ -39,7 +38,7 @@ func AppendFieldValues(dst []FieldValue, col collection.Collection, key string, 
 				dst = part.collection.appendFieldValues(dst, key, rx, c.variable, true)
 			default:
 				start := len(dst)
-				dst = AppendFieldValues(dst, part, key, rx)
+				dst = AppendFieldValues(dst, part, key, rx, blocks)
 				for i := start; i < len(dst); i++ {
 					dst[i].Variable = c.variable
 				}

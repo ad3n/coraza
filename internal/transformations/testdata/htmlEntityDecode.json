@@ -19,5 +19,19 @@
         "input": "Test\\u0000Case",
         "name": "htmlEntityDecode",
         "output": "Test\\u0000Case"
+    },
+    {
+        "name": "htmlEntityDecode",
+        "input": "a=1&other=2&more=3",
+        "output": "a=1&other=2&more=3",
+        "type": "tfn",
+        "ret": 0
+    },
+    {
+        "name": "htmlEntityDecode",
+        "input": "a=1&other=2&copycat&#65",
+        "output": "a=1&other=2©catA",
+        "type": "tfn",
+        "ret": 1
     }
 ]

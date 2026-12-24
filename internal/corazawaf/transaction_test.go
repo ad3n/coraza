@@ -1322,7 +1322,9 @@ func TestRelevantAuditLogging(t *testing.T) {
 // Transaction: when it does, make sure the field is reset on pool reuse, then
 // update wantFields.
 func TestTransactionFieldCount(t *testing.T) {
-	const wantFields = 44
+	// idBlock keeps append-only storage for generated IDs. Close clears
+	// the active ID and newTransaction publishes only the new suffix.
+	const wantFields = 45
 	if got := reflect.TypeFor[Transaction]().NumField(); got != wantFields {
 		t.Fatalf("Transaction has %d fields, want %d. If you added a field, make sure it "+
 			"is reset on pool reuse in newTransaction() (or Close()), then update wantFields.", got, wantFields)
@@ -1727,11 +1729,15 @@ func TestTransactionSyncPool(t *testing.T) {
 	tx.stopWatches[types.PhaseRequestHeaders] = 1
 	tx.matchVariable(&corazarules.MatchData{Variable_: variables.Args, Key_: "request-key", Value_: "request-value"})
 	tx.RemoveRuleTargetByID(1, variables.RequestHeaders, "X-Test", nil)
+	tx.RemoveRuleByID(123)
 	tx.foldedKey("X-Test")
 	retainedText := tx.matchText.Join("X-", "Test")
+	tx.ProcessURI("/a%20b?q=1#raw", "GET", "HTTP/1.1")
+	retainedLine := tx.variables.requestLine.Get()
 	retainedMatches := tx.MatchedRules()
 	var logs bytes.Buffer
-	id := tx.id
+	retainedID := tx.id
+	id := strings.Clone(retainedID)
 	tx.SetDebugLogLevel(debuglog.LevelDebug)
 	logger := tx.DebugLogger().WithOutput(&logs)
 
@@ -1748,7 +1754,7 @@ func TestTransactionSyncPool(t *testing.T) {
 			t.Fatal("closed transaction mutated retained text or retained match storage")
 		}
 
-		if len(tx.ruleRemoveTargetByID) != 0 || len(tx.targetSlots) != 0 || tx.nextFolded != 0 || tx.foldedKeys[0].original != "" {
+		if len(tx.ruleRemoveByID) != 0 || len(tx.ruleRemoveTargetByID) != 0 || len(tx.targetSlots) != 0 || tx.nextFolded != 0 || tx.foldedKeys[0].original != "" {
 			t.Fatal("closed transaction retains exclusions or folded keys")
 		}
 
@@ -1772,6 +1778,10 @@ func TestTransactionSyncPool(t *testing.T) {
 		}
 
 		tx = waf.NewTransaction()
+		if len(tx.id) != 19 || tx.id == retainedID || tx.variables.uniqueID.Get() != tx.id {
+			t.Fatal("pooled transaction has a stale or inconsistent ID")
+		}
+
 		if tx.variables.timeEpoch.Get() != strconv.FormatInt(tx.Timestamp/int64(time.Second), 10) || tx.variables.time.Get() != time.Unix(0, tx.Timestamp).Format(time.TimeOnly) {
 			t.Fatal("pooled transaction has stale time variables")
 		}
@@ -1790,6 +1800,10 @@ func TestTransactionSyncPool(t *testing.T) {
 
 	if err := tx.Close(); err != nil {
 		t.Fatal(err)
+	}
+
+	if retainedID != id || retainedLine != "GET /a%20b?q=1#raw HTTP/1.1" {
+		t.Fatal("transaction reuse changed a published ID or request line")
 	}
 
 	logger.Debug().Msg("retained logger")
@@ -3119,6 +3133,7 @@ func BenchmarkRuleEvalWithRemovedRules(b *testing.B) {
 
 func TestAuditLogArgsSurviveTransactionReuse(t *testing.T) {
 	tx := makeTransaction(t)
+	tx.AuditLogParts = types.AuditLogParts("ABZ")
 	tx.AddGetRequestArgument("user", "alice")
 	al := tx.AuditLog()
 	if err := tx.Close(); err != nil {
@@ -3126,6 +3141,18 @@ func TestAuditLogArgsSurviveTransactionReuse(t *testing.T) {
 	}
 	// A recycled transaction fills the same maps with another request's arguments.
 	tx.AddGetRequestArgument("user", "bob")
+	headers := al.Transaction().Request().Headers()
+	for k, values := range headers {
+		headers[k] = append(values, "appended")
+	}
+	if len(headers) < 2 {
+		t.Fatal("expected multiple header snapshots")
+	}
+	for k, values := range headers {
+		if values[0] == "appended" {
+			t.Fatalf("appending another header changed %s", k)
+		}
+	}
 	var alice, bob bool
 	for _, md := range al.Transaction().Request().Args().FindAll() {
 		alice = alice || md.Value() == "alice"

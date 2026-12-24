@@ -5,11 +5,9 @@ package bodyprocessors
 
 import (
 	"io"
-	"strconv"
 	"strings"
 
 	"github.com/ad3n/coraza/v3/experimental/plugins/plugintypes"
-	"github.com/ad3n/coraza/v3/internal/collections"
 )
 
 type rawBodyProcessor struct {
@@ -21,10 +19,7 @@ func (*rawBodyProcessor) ProcessRequest(reader io.Reader, v plugintypes.Transact
 		return err
 	}
 
-	b := buf.String()
-
-	v.RequestBody().(*collections.Single).Set(b)
-	v.RequestBodyLength().(*collections.Single).Set(strconv.Itoa(len(b)))
+	setRequestBody(buf.String(), v)
 	return nil
 }
 

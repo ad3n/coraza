@@ -5,6 +5,7 @@ package actions
 
 import (
 	"github.com/ad3n/coraza/v3/experimental/plugins/plugintypes"
+	"github.com/ad3n/coraza/v3/internal/corazatypes"
 	"github.com/ad3n/coraza/v3/internal/corazawaf"
 	utils "github.com/ad3n/coraza/v3/internal/strings"
 )
@@ -58,7 +59,7 @@ func (a *skipafterFn) Init(_ plugintypes.RuleMetadata, data string) error {
 }
 
 func (a *skipafterFn) Evaluate(r plugintypes.RuleMetadata, tx plugintypes.TransactionState) {
-	tx.DebugLogger().Debug().
+	corazatypes.DebugEvent(tx).
 		Str("value", a.data).
 		Msg("Starting secmarker")
 	tx.(*corazawaf.Transaction).SkipAfter = a.data

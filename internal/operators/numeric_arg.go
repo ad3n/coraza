@@ -21,6 +21,14 @@ type intArg struct {
 }
 
 func (a *intArg) parse(s string) (int, string) {
+	// Small CRS scores frequently change between evaluations. Parsing a
+	// single digit directly avoids publishing a cache entry on every change.
+	if len(s) == 1 && s[0] >= '0' && s[0] <= '9' {
+		if s == "0" {
+			return 0, ""
+		}
+		return int(s[0] - '0'), s
+	}
 	if e := a.last.Load(); e != nil && e.s == s {
 		return e.v, e.digits
 	}

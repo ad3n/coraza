@@ -39,6 +39,49 @@ func (c *NamedCollection) Add(key string, value string) {
 	c.Map.Add(key, value)
 }
 
+func (c *NamedCollection) AddHeader(key, value string) string {
+	if c.isCaseSensitive || c.lastKey == key {
+		c.Map.Add(key, value)
+		return c.lastLower
+	}
+
+	var lower string
+	switch key {
+	case "Content-Type":
+		lower = "content-type"
+	case "Content-Length":
+		lower = "content-length"
+	case "Host":
+		lower = "host"
+	case "User-Agent":
+		lower = "user-agent"
+	case "Cookie":
+		lower = "cookie"
+	case "Authorization":
+		lower = "authorization"
+	case "Accept":
+		lower = "accept"
+	case "Accept-Encoding":
+		lower = "accept-encoding"
+	case "Accept-Language":
+		lower = "accept-language"
+	case "Connection":
+		lower = "connection"
+	default:
+		c.Map.Add(key, value)
+		return c.lastLower
+	}
+
+	c.AddFolded(key, lower, value)
+	return lower
+}
+
+func (c *NamedCollection) AddFolded(key, lower, value string) {
+	c.lastKey, c.lastLower = key, lower
+	c.addKey(lower)
+	c.addValue(lower, keyValue{key: key, value: value})
+}
+
 // Set will replace the key's value with this slice
 func (c *NamedCollection) Set(key string, values []string) {
 	c.Map.Set(key, values)
@@ -63,11 +106,15 @@ func (c *NamedCollection) Len() int {
 // Data is an internal method used for serializing to JSON
 func (c *NamedCollection) Data() map[string][]string {
 	result := make(map[string][]string, len(c.data))
+	// Limit each slice's capacity so append cannot overwrite another header.
+	values := make([]string, c.totalValues)
 	for k, v := range c.data {
-		result[k] = make([]string, len(v))
+		part := values[:len(v):len(v)]
 		for i, a := range v {
-			result[k][i] = a.value
+			part[i] = a.value
 		}
+		result[k] = part
+		values = values[len(v):]
 	}
 	return result
 }

@@ -149,5 +149,19 @@ Superseding does not delete the old record. Set its status and let the history s
 | [0087](0087-rule-evaluation-storage.md) | No linked issue | 2026-12-23 (expected) | unreleased | ⚡ | Reuse field snapshots for counts and exclusions |
 | [0088](0088-crs-request-allocations.md) | No linked issue | 2026-12-23 (expected) | unreleased | ⚡ | Reduce per-request allocations in CRS evaluation |
 | [0089](0089-private-match-storage.md) | No linked issue | 2026-12-23 (expected) | unreleased | ⚡ | Reuse private matches and batch short transformation results |
+| [0090](0090-crs-audit-and-matching.md) | No linked issue | 2026-12-23 (expected) | unreleased | ⚡ | Reduce audit and pattern matching allocations in CRS requests |
+| [0091](0091-crs-capture-and-request-storage.md) | No linked issue | 2026-12-24 (expected) | unreleased | ⚡ | Reduce allocations for captures, request parsing and matched names |
+| [0092](0092-crs-logging-phrases-and-buffers.md) | No linked issue | 2026-12-24 (expected) | unreleased | ⚡ | Reduce CRS logging, phrase search and buffer allocations |
+| [0093](0093-crs-text-and-capture-reuse.md) | No linked issue | 2026-12-24 (expected) | unreleased | ⚡ | Reduce CRS allocations for short text, rule exclusions and captures |
+| [0094](0094-crs-request-metadata.md) | No linked issue | 2026-12-24 (expected) | unreleased | ⚡ | Batch request metadata and generated transaction IDs |
+| [0095](0095-crs-events-forms-and-captures.md) | No linked issue | 2026-12-24 (expected) | unreleased | ⚡ | Reduce allocations for debug events, forms and binary captures |
+| [0096](0096-crs-large-form-storage.md) | No linked issue | 2026-12-24 (expected) | unreleased | ⚡ | Reduce allocations for CRS headers and large forms |
+| [0097](0097-crs-body-text-and-regex-captures.md) | No linked issue | 2026-12-24 (expected) | unreleased | ⚡ | Share immutable body text and full-span regex captures |
+| [0098](0098-crs-regex-stack-and-shared-text.md) | No linked issue | 2026-12-24 (expected) | unreleased | ⚡ | Bound regex search work and reuse transaction text |
+| [0099](0099-crs-sparse-regex.md) | No linked issue | 2026-12-24 (expected) | unreleased | ⚡ | Bound regex work queues for large CRS patterns |
+| [0100](0100-crs-regex-byte-queues.md) | No linked issue | 2026-12-24 (expected) | unreleased | ⚡ | Reuse bounded regex queues for byte matching and large POSTs |
+| [0101](0101-compact-transformation-prefixes.md) | No linked issue | 2026-12-24 (expected) | unreleased | ⚡ | Group unchanged transformation prefixes and simplify request storage |
+| [0102](0102-inline-transaction-collections.md) | No linked issue | 2026-12-24 (expected) | unreleased | ⚡ | Store fixed collections in the pooled transaction |
+| [0103](0103-batch-numbers-and-reuse-decoded-values.md) | No linked issue | 2026-12-24 (expected) | unreleased | ⚡ | Batch numeric strings and reuse decoded values across fields |
 
 Categories: **F**eature · **P**arity · **⚡** Perf · **R**efactor

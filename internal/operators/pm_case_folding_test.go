@@ -4,6 +4,7 @@
 package operators
 
 import (
+	"strings"
 	"testing"
 	"testing/fstest"
 
@@ -11,6 +12,7 @@ import (
 )
 
 func TestPMPhraseAsWritten(t *testing.T) {
+	const dict = "pattern patterned path pathos packet package padding password paste passing pause payload payment panic part pace page"
 	for _, tc := range []struct {
 		phrase, input string
 		want          bool
@@ -23,14 +25,21 @@ func TestPMPhraseAsWritten(t *testing.T) {
 		{"caf\xe9", "x caf\ufffd x", false},
 		{"Select", "x sELECT x", true},
 		{"select", "x SELECT x", true},
+		{dict, "x pATTERNED", true},
+		{dict, "x pATH", true},
+		{dict, "x pATIENCE", false},
+		{dict, strings.Repeat("x", 10000) + "pATTERNED", true},
+		{dict, strings.Repeat("x", 10000) + "pATIENCE", false},
 	} {
-		op, err := newPM(plugintypes.OperatorOptions{Arguments: tc.phrase})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got := op.Evaluate(newTestTx(), tc.input); got != tc.want {
-			t.Errorf("@pm %q on %q: got %v, want %v", tc.phrase, tc.input, got, tc.want)
-		}
+		t.Run(tc.phrase+"/"+tc.input[max(0, len(tc.input)-24):], func(t *testing.T) {
+			op, err := newPM(plugintypes.OperatorOptions{Arguments: tc.phrase})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := op.Evaluate(newTestTx(), tc.input); got != tc.want {
+				t.Errorf("@pm %q on %q: got %v, want %v", tc.phrase, tc.input, got, tc.want)
+			}
+		})
 	}
 }
 

@@ -13,3 +13,16 @@ func (noopWriter) Write(plugintypes.AuditLog) error      { return nil }
 func (noopWriter) Close() error                          { return nil }
 
 var _ plugintypes.AuditLogWriter = (*noopWriter)(nil)
+
+// Discards reports whether a built-in writer ignores every record.
+// A plugin may write even when its configuration has an empty target.
+func Discards(w plugintypes.AuditLogWriter) bool {
+	switch w := w.(type) {
+	case *serialWriter:
+		return w.formatter == nil
+	case noopWriter, *noopWriter:
+		return true
+	default:
+		return false
+	}
+}

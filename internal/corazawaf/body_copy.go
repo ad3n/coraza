@@ -85,3 +85,31 @@ func (w *WAF) copyBodyN(dst *BodyBuffer, src io.Reader, limit int64) (int64, err
 
 	return written, err
 }
+
+// bodyText snapshots the raw buffer without registering a connector reader.
+// A body processor can publish different text, so compare before reusing it.
+func (w *WAF) bodyText(src *BodyBuffer, limit int64, published string) (string, error) {
+	if limit <= 0 {
+		return "", nil
+	}
+	if src.writer == nil {
+		data := src.buffer.Bytes()
+		if int64(len(data)) > limit {
+			data = data[:limit]
+		}
+		if published == string(data) {
+			return published, nil
+		}
+		return string(data), nil
+	}
+	// Read from offset zero without moving the file's write position.
+	state := w.bodyCopyPool.Get().(*bodyCopyState)
+	defer func() {
+		clear(state.buffer[:])
+		w.bodyCopyPool.Put(state)
+	}()
+	var out strings.Builder
+	out.Grow(int(min(src.length, limit, 1<<20)))
+	_, err := io.CopyBuffer(&out, io.NewSectionReader(src.writer, 0, limit), state.buffer[:])
+	return out.String(), err
+}

@@ -53,14 +53,21 @@ const (
 
 // ParseRuleEngineStatus parses the rule engine status
 func ParseRuleEngineStatus(re string) (RuleEngineStatus, error) {
-	switch strings.ToLower(re) {
-	case "on":
+	switch {
+	case strings.EqualFold(re, "on"):
 		return RuleEngineOn, nil
-	case "detectiononly":
-		return RuleEngineDetectionOnly, nil
-	case "off":
+	case strings.EqualFold(re, "off"):
 		return RuleEngineOff, nil
+	case strings.EqualFold(re, "detectiononly"):
+		return RuleEngineDetectionOnly, nil
 	}
+
+	// Preserve Unicode lowercasing (e.g. dotted capital I) and the original
+	// spelling in error messages.
+	if len(re) > len("detectiononly") && strings.ToLower(re) == "detectiononly" {
+		return RuleEngineDetectionOnly, nil
+	}
+
 	return -1, fmt.Errorf("invalid rule engine status: %q", re)
 }
 

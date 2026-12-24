@@ -6,6 +6,8 @@
 package operators
 
 import (
+	"regexp/syntax"
+	"strings"
 	"testing"
 
 	"github.com/ad3n/coraza/v3/experimental/plugins/plugintypes"
@@ -19,6 +21,9 @@ func TestRxMultibyteCountsBytes(t *testing.T) {
 		input   string
 		want    bool
 	}{
+		{"large expression byte retry", strings.Repeat("[ab]", 2100) + `|^.{3}$`, "€", true},
+		{"medium byte retry with anchors", `^prefix[0-9]{12}.{2}end$`, "prefix123456789012éend", true},
+		{"medium byte retry wrong width", `^prefix[0-9]{12}.{2}end$`, "prefix123456789012€end", false},
 		{"offset padded with a two-byte sequence", `^RIFF.{4}WEBP`, "RIFF\xc2\xa8\x00\x00WEBP", true},
 		{"offset with single bytes", `^RIFF.{4}WEBP`, "RIFF\xc0\xa8\x00\x00WEBP", true},
 		{"offset with ASCII", `^RIFF.{4}WEBP`, "RIFF1234WEBP", true},
@@ -51,13 +56,28 @@ func TestRxMultibyteCapturesOriginalBytes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tx := corazawaf.NewWAF().NewTransaction()
-	tx.Capture = true
-	if !op.Evaluate(tx, "RIFF\xc2\xa8\x00\x00WEBP") {
-		t.Fatal("expected a match")
-	}
-	if got := tx.Variables().TX().Get("1")[0]; got != "\xc2\xa8\x00\x00" {
-		t.Errorf("capture 1 = %q, want the four original bytes", got)
+	const input = "RIFF\xc2\xa8\x00\x00WEBP"
+	for _, tc := range []struct {
+		name string
+		size int
+	}{
+		{"short", len(input)},
+		{"medium", 512},
+		{"medium odd length", 513},
+		{"large", 8192},
+		{"beyond retained capacity", maxRuneScratch + 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tx := corazawaf.NewWAF().NewTransaction()
+			defer tx.Close()
+			tx.Capture = true
+			if !op.Evaluate(tx, input+strings.Repeat("x", tc.size-len(input))) {
+				t.Fatal("expected a match")
+			}
+			if got := tx.Variables().TX().Get("1")[0]; got != "\xc2\xa8\x00\x00" {
+				t.Errorf("capture 1 = %q, want the four original bytes", got)
+			}
+		})
 	}
 }
 
@@ -74,8 +94,11 @@ func TestCountsMultibyte(t *testing.T) {
 		`^é.{4}x`:       false,
 		`(`:             false,
 	} {
-		if got := countsMultibyte(expr); got != want {
-			t.Errorf("countsMultibyte(%q) = %v, want %v", expr, got, want)
-		}
+		t.Run(expr, func(t *testing.T) {
+			parsed, _ := syntax.Parse(expr, syntax.Perl)
+			if _, got, _ := analyzeRX(parsed); got != want {
+				t.Errorf("analyzeRX(%q) bytewise = %v, want %v", expr, got, want)
+			}
+		})
 	}
 }

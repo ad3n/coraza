@@ -13,6 +13,7 @@ import (
 	"github.com/ad3n/coraza/v3/debuglog"
 	"github.com/ad3n/coraza/v3/experimental/plugins/plugintypes"
 	"github.com/ad3n/coraza/v3/internal/collections"
+	"github.com/ad3n/coraza/v3/internal/corazatypes"
 	"github.com/ad3n/coraza/v3/internal/corazawaf"
 	utils "github.com/ad3n/coraza/v3/internal/strings"
 	"github.com/ad3n/coraza/v3/types"
@@ -145,11 +146,10 @@ func (a *ctlFn) Init(m plugintypes.RuleMetadata, data string) error {
 
 // parseOnOff turns a string value into a boolean equivalent on/off into true/false
 func parseOnOff(s string) (bool, bool) {
-	val := strings.ToLower(s)
-	switch val {
-	case "on":
+	switch {
+	case strings.EqualFold(s, "on"):
 		return true, true
-	case "off":
+	case strings.EqualFold(s, "off"):
 		return false, true
 	default:
 		return false, false
@@ -219,7 +219,7 @@ func (a *ctlFn) Evaluate(_ plugintypes.RuleMetadata, txS plugintypes.Transaction
 			return
 		}
 		tx.ForceRequestBodyVariable = val
-		tx.DebugLogger().Debug().
+		corazatypes.DebugEvent(tx).
 			Str("ctl", "ForceRequestBodyVariable").
 			Bool("value", val).
 			Msg("Forcing request body var")

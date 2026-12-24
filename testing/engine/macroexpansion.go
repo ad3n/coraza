@@ -73,6 +73,13 @@ var _ = profile.RegisterProfile(profile.Profile{
 			},
 		},
 		{
+			Title: "logdata replaces a different expansion of the same length",
+			Stages: []profile.Stage{{Stage: profile.SubStage{
+				Input:  profile.StageInput{URI: "/?item=bookshop&item=bookcase"},
+				Output: profile.ExpectedOutput{TriggeredRules: []int{314}, NonTriggeredRules: []int{313}},
+			}}},
+		},
+		{
 			Title: "a shorter logdata expansion replaces the previous value",
 			Stages: []profile.Stage{{Stage: profile.SubStage{
 				Input:  profile.StageInput{URI: "/?item=bookcase&item=book"},

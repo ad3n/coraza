@@ -20,7 +20,6 @@ import (
 	"github.com/ad3n/coraza/v3/internal/auditlog"
 	"github.com/ad3n/coraza/v3/internal/environment"
 	"github.com/ad3n/coraza/v3/internal/memoize"
-	stringutils "github.com/ad3n/coraza/v3/internal/strings"
 	"github.com/ad3n/coraza/v3/internal/sync"
 	"github.com/ad3n/coraza/v3/types"
 )
@@ -29,8 +28,37 @@ var wafIDCounter atomic.Uint64
 
 type (
 	unconfiguredLogger      struct{ debuglog.Logger }
-	silentTransactionLogger struct{ debuglog.Logger }
+	silentTransactionLogger struct {
+		debuglog.Logger
+		id string
+	}
 )
+
+func isSilentLogger(logger debuglog.Logger) bool {
+	switch logger.(type) {
+	case *unconfiguredLogger, *silentTransactionLogger:
+		return true
+	}
+	return false
+}
+
+// Only the unconfigured logger starts silent. A plugin can retain a child
+// and enable it after Close, so keep the ID independent of the transaction.
+func (l *silentTransactionLogger) contextual() debuglog.Logger {
+	return l.Logger.With(debuglog.Str("tx_id", l.id))
+}
+
+func (l *silentTransactionLogger) WithLevel(level debuglog.Level) debuglog.Logger {
+	return l.contextual().WithLevel(level)
+}
+
+func (l *silentTransactionLogger) WithOutput(w io.Writer) debuglog.Logger {
+	return l.contextual().WithOutput(w)
+}
+
+func (l *silentTransactionLogger) With(fields ...debuglog.ContextField) debuglog.Logger {
+	return l.contextual().With(fields...)
+}
 
 // Default settings
 const (
@@ -195,7 +223,6 @@ type Options struct {
 // NewTransaction Creates a new initialized transaction for this WAF instance
 func (w *WAF) NewTransaction() *Transaction {
 	return w.newTransaction(Options{
-		ID:      stringutils.RandomString(19),
 		Context: context.Background(),
 	})
 }
@@ -203,11 +230,9 @@ func (w *WAF) NewTransaction() *Transaction {
 // NewTransactionWithOptions Creates a new initialized transaction for this WAF
 // instance with the provided options
 func (w *WAF) NewTransactionWithOptions(opts Options) *Transaction {
-	if opts.ID == "" {
-		opts.ID = stringutils.RandomString(19)
-	} else if !isValidTransactionID(opts.ID) {
+	if !isValidTransactionID(opts.ID) {
 		w.Logger.Warn().Msg("Transaction ID contains a path separator or control character, generating a new one")
-		opts.ID = stringutils.RandomString(19)
+		opts.ID = ""
 	}
 
 	if opts.Context == nil {
@@ -230,11 +255,14 @@ func isValidTransactionID(id string) bool {
 	return true
 }
 
-// NewTransactionWithID Creates a new initialized transaction for this WAF instance
-// Using the specified ID
+// newTransaction assigns an ID before publishing it to the logger and variables.
 func (w *WAF) newTransaction(opts Options) *Transaction {
 	tx := w.txPool.Get().(*Transaction)
 	tx.id = opts.ID
+	if tx.id == "" {
+		tx.id = tx.nextID()
+	}
+
 	tx.context = opts.Context
 	tx.interruption = nil
 	tx.detectionOnlyInterruption = nil
@@ -253,7 +281,6 @@ func (w *WAF) newTransaction(opts Options) *Transaction {
 	tx.HashEngine = false
 	tx.HashEnforcement = false
 	tx.lastPhase = 0
-	tx.ruleRemoveByID = nil
 	tx.ruleRemoveByIDRanges = nil
 	tx.multiphaseMissed = nil
 
@@ -292,7 +319,7 @@ func (w *WAF) newTransaction(opts Options) *Transaction {
 			Limit:       w.ResponseBodyLimit,
 		})
 
-		tx.variables = *NewTransactionVariables()
+		tx.variables.init()
 		tx.stopWatches = make(map[types.RulePhase]int64)
 		tx.transformationCache = map[transformationKey]transformationValue{}
 	}

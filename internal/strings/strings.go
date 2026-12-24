@@ -6,6 +6,7 @@ package strings
 import (
 	"math/rand/v2"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 	"unsafe"
@@ -25,16 +26,21 @@ const letterBytes = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
 // had to be seeded by hand, so sharing one Source across goroutines needed
 // external synchronisation. Both reasons are gone -- Go 1.20 made the global
 // source auto-seeded and lock-free, and Go 1.22 added math/rand/v2 -- and the
-// mutex had become the bottleneck it was meant to make safe: RandomString is
-// called once per transaction (see internal/corazawaf/waf.go), so under load
+// mutex had become the bottleneck it was meant to make safe: the generator runs
+// once per automatic transaction ID, so under load
 // every transaction contended on it and throughput got *worse* as cores were
 // added. See BenchmarkRandomString.
 func RandomString(n int) string {
 	b := make([]byte, n)
+	FillRandom(b)
+	return string(b)
+}
+
+// FillRandom fills dst with independently sampled ASCII letters.
+func FillRandom(b []byte) {
 	for i := range b {
 		b[i] = letterBytes[rand.IntN(len(letterBytes))]
 	}
-	return string(b)
 }
 
 // ValidHex returns true if the byte is a valid hex character
@@ -172,22 +178,68 @@ func TrimASCIISpace(s string) string {
 // Previously returned strings remain valid after Reset. Never copy a
 // non-empty TextBlocks or write to a previously published prefix.
 type TextBlocks struct {
-	buf strings.Builder
+	shared     *TextBlocks
+	offsets    [64]uint16
+	buf        strings.Builder
+	blockSize  int
+	sharedLeft int
+	used       int
+	hint       int
+}
+
+// Batching reports whether this transaction has started a block or the
+// previous transaction used enough short text to justify batching.
+func (b *TextBlocks) Batching() bool { return b.hint > 0 || b.buf.Len() != 0 }
+
+// Limit how much phase data can use the transaction's append-only block.
+func (b *TextBlocks) ShareShortStorage(dst *TextBlocks) {
+	b.blockSize = 512
+	if dst.Batching() {
+		b.shared = dst
+		b.sharedLeft = b.blockSize
+	}
 }
 
 func (b *TextBlocks) Join(parts ...string) string {
 	n := 0
+	var first, last byte
 	for _, part := range parts {
 		if len(part) > 256-n {
 			return strings.Join(parts, "")
 		}
+		if len(part) > 0 {
+			if n == 0 {
+				first = part[0]
+			}
+			last = part[len(part)-1]
+		}
 		n += len(part)
 	}
-	start := b.reserve(n)
+
+	if n == 0 {
+		return ""
+	}
+	slot := b.slot(n, first, last)
+	if old := b.previous(slot, n); old != "" && EqualParts(old, parts) {
+		return old
+	}
+	start := b.reserve(slot, n)
 	for _, part := range parts {
 		b.buf.WriteString(part)
 	}
 	return b.buf.String()[start:]
+}
+
+func EqualParts(s string, parts []string) bool {
+	for _, part := range parts {
+		if !strings.HasPrefix(s, part) {
+			return false
+		}
+
+		s = s[len(part):]
+	}
+
+	return len(s) == 0
 }
 
 // Lower uses the same case folding as ToLower, including for invalid UTF-8.
@@ -196,6 +248,7 @@ func (b *TextBlocks) Lower(s string) string {
 		return ToLower(s)
 	}
 	var buf [256]byte
+	changed := false
 	for i := 0; i < len(s); i++ {
 		c := s[i]
 		if c >= 128 {
@@ -203,27 +256,74 @@ func (b *TextBlocks) Lower(s string) string {
 		}
 		if c >= 'A' && c <= 'Z' {
 			c += 'a' - 'A'
+			changed = true
 		}
 		buf[i] = c
 	}
-	start := b.reserve(len(s))
-	b.buf.Write(buf[:len(s)])
-	return b.buf.String()[start:]
+
+	if !changed {
+		return s
+	}
+
+	return b.Store(buf[:len(s)])
 }
 
-func (b *TextBlocks) reserve(n int) int {
-	if b.buf.Cap()-b.buf.Len() < n {
-		b.buf.Reset()
-		b.buf.Grow(1024)
+// Collisions require a full comparison before reuse. Offsets are
+// one-based and belong to the current block, so no old block is retained.
+func (b *TextBlocks) slot(n int, first, last byte) *uint16 {
+	return &b.offsets[(31*(n+int(first))+int(last))%len(b.offsets)]
+}
+
+func (b *TextBlocks) previous(slot *uint16, n int) string {
+	if pos := int(*slot); pos != 0 && pos-1+n <= b.buf.Len() {
+		return b.buf.String()[pos-1 : pos-1+n]
 	}
+	return ""
+}
+
+func (b *TextBlocks) reserve(slot *uint16, n int) int {
+	if b.buf.Cap()-b.buf.Len() < n {
+		size := b.blockSize
+		if size == 0 {
+			size = 1024
+		}
+		if b.used == 0 {
+			size = max(size, b.hint)
+		}
+		clear(b.offsets[:])
+		b.buf.Reset()
+		b.buf.Grow(max(n, size))
+	}
+	*slot = uint16(b.buf.Len() + 1)
+	b.used += n
 	return b.buf.Len()
 }
 
 func (b *TextBlocks) Reset() {
-	b.buf.Reset()
+	*b = TextBlocks{}
+}
+
+// Only a bounded size estimate survives transaction reuse. Published
+// strings keep their own backing storage.
+func (b *TextBlocks) ResetForReuse() {
+	used := b.used
+	b.Reset()
+	if used > 1024 {
+		b.hint = min(used, 8192)
+	}
 }
 
 func (b *TextBlocks) Len() int { return b.buf.Len() }
+
+// Decimal batches formatted numbers when storage is already active.
+// FormatInt supplies constant strings for small non-negative numbers.
+func (b *TextBlocks) Decimal(n int64) string {
+	if (n >= 0 && n < 100) || b == nil || (b.shared == nil && !b.Batching()) {
+		return strconv.FormatInt(n, 10)
+	}
+	var buf [20]byte
+	return b.Store(strconv.AppendInt(buf[:0], n, 10))
+}
 
 // Store copies a short scratch result into the current immutable block.
 func (b *TextBlocks) Store(data []byte) string {
@@ -233,7 +333,19 @@ func (b *TextBlocks) Store(data []byte) string {
 	if len(data) > 256 {
 		return string(data)
 	}
-	start := b.reserve(len(data))
-	b.buf.Write(data)
-	return b.buf.String()[start:]
+
+	dst := b
+	if len(data) <= b.sharedLeft {
+		dst = b.shared
+	}
+	slot := dst.slot(len(data), data[0], data[len(data)-1])
+	if old := dst.previous(slot, len(data)); old == string(data) {
+		return old
+	}
+	if dst != b {
+		b.sharedLeft -= len(data)
+	}
+	start := dst.reserve(slot, len(data))
+	dst.buf.Write(data)
+	return dst.buf.String()[start:]
 }

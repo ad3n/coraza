@@ -17,11 +17,12 @@ const (
 // pcreSpaceClasses rewrites \s and \S so that they include the vertical tab. Escaped
 // backslashes, \Q...\E and [:name:] are copied as they are. If the result does not
 // parse where the input did, the input is returned.
-func pcreSpaceClasses(expr string) string {
+func pcreSpaceClasses(expr string) (string, *syntax.Regexp) {
 	if !strings.Contains(expr, `\s`) && !strings.Contains(expr, `\S`) {
-		return expr
+		return expr, nil
 	}
 	var b strings.Builder
+	b.Grow(len(expr))
 	inClass := false
 	for i := 0; i < len(expr); i++ {
 		c := expr[i]
@@ -77,10 +78,17 @@ func pcreSpaceClasses(expr string) string {
 		}
 	}
 	out := b.String()
-	if _, err := syntax.Parse(expr, syntax.Perl); err == nil {
-		if _, err := syntax.Parse(out, syntax.Perl); err != nil {
-			return expr
+	return validatedRewrite(expr, out)
+}
+
+// Only the failed rewrite needs a second parse. Keep the original error
+// behavior when both expressions are invalid.
+func validatedRewrite(expr, out string) (string, *syntax.Regexp) {
+	tree, err := syntax.Parse(out, syntax.Perl)
+	if err != nil {
+		if original, err := syntax.Parse(expr, syntax.Perl); err == nil {
+			return expr, original
 		}
 	}
-	return out
+	return out, tree
 }

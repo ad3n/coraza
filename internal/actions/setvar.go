@@ -13,6 +13,7 @@ import (
 	"github.com/ad3n/coraza/v3/experimental/plugins/macro"
 	"github.com/ad3n/coraza/v3/experimental/plugins/plugintypes"
 	"github.com/ad3n/coraza/v3/internal/collections"
+	"github.com/ad3n/coraza/v3/internal/corazatypes"
 	"github.com/ad3n/coraza/v3/internal/corazawaf"
 	utils "github.com/ad3n/coraza/v3/internal/strings"
 	"github.com/ad3n/coraza/v3/types/variables"
@@ -166,7 +167,7 @@ func (a *setvarFn) Evaluate(r plugintypes.RuleMetadata, tx plugintypes.Transacti
 	key := expandSetvar(tx, a.key)
 	if key == "" {
 		// The key is a macro naming an unset variable
-		tx.DebugLogger().Debug().Int("rule_id", r.ID()).Str("var_key", a.key.String()).Msg("setvar key expanded to the empty string, skipping")
+		corazatypes.DebugEvent(tx).Int("rule_id", r.ID()).Str("var_key", a.key.String()).Msg("setvar key expanded to the empty string, skipping")
 		return
 	}
 	if a.rest != nil && a.appendInPlace(tx, utils.ToLower(key)) {
@@ -176,7 +177,7 @@ func (a *setvarFn) Evaluate(r plugintypes.RuleMetadata, tx plugintypes.Transacti
 	if a.value != nil {
 		value = expandSetvar(tx, a.value)
 	}
-	tx.DebugLogger().Debug().
+	corazatypes.DebugEvent(tx).
 		Str("var_key", key).
 		Str("var_value", value).
 		Int("rule_id", r.ID()).
@@ -195,7 +196,7 @@ func (a *setvarFn) appendInPlace(tx plugintypes.TransactionState, key string) bo
 	}
 	cur, found := firstTxValue(col, key)
 	if !found {
-		setTxValue(col, key, expandSetvar(tx, a.rest))
+		setTxValue(tx, col, key, expandSetvar(tx, a.rest))
 		return true
 	}
 	if cur == "" || cur[0] == '+' || cur[0] == '-' {
@@ -225,7 +226,12 @@ func firstTxValue(col collection.Map, key string) (string, bool) {
 	return "", false
 }
 
-func setTxValue(col collection.Map, key, value string) {
+func setTxValue(tx plugintypes.TransactionState, col collection.Map, key, value string) {
+	if t, ok := tx.(*corazawaf.Transaction); ok {
+		t.SetTXValue(key, value)
+		return
+	}
+
 	if m, ok := col.(*collections.Map); ok {
 		m.Set(key, []string{value})
 		return
@@ -255,7 +261,7 @@ func (a *setvarFn) evaluateTxCollection(r plugintypes.RuleMetadata, tx plugintyp
 	switch {
 	case len(value) == 0:
 		// if nothing to input
-		setTxValue(col, key, "")
+		setTxValue(tx, col, key, "")
 	// The rule text decides whether this is arithmetic; the expanded operand only supplies the number.
 	case a.isRelative:
 		val := 0
@@ -273,7 +279,7 @@ func (a *setvarFn) evaluateTxCollection(r plugintypes.RuleMetadata, tx plugintyp
 				}
 				// A non-integer operand adds 0 and leaves the variable in place.
 				val = 0
-				tx.DebugLogger().Debug().
+				corazatypes.DebugEvent(tx).
 					Str("var_value", value).
 					Int("rule_id", r.ID()).
 					Err(err).
@@ -303,9 +309,9 @@ func (a *setvarFn) evaluateTxCollection(r plugintypes.RuleMetadata, tx plugintyp
 				val = -val
 			}
 		}
-		setTxValue(col, key, strconv.Itoa(saturatingAdd(currentValInt, val)))
+		setTxValue(tx, col, key, strconv.Itoa(saturatingAdd(currentValInt, val)))
 	default:
-		setTxValue(col, key, value)
+		setTxValue(tx, col, key, value)
 	}
 }
 

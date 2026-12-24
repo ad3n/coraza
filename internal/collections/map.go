@@ -62,7 +62,6 @@ func NewMap(variable variables.RuleVariable) *Map {
 	return &Map{
 		isCaseSensitive: false,
 		variable:        variable,
-		data:            map[string][]keyValue{},
 	}
 }
 
@@ -71,7 +70,6 @@ func NewCaseSensitiveKeyMap(variable variables.RuleVariable) *Map {
 	return &Map{
 		isCaseSensitive: true,
 		variable:        variable,
-		data:            map[string][]keyValue{},
 	}
 }
 
@@ -262,8 +260,15 @@ func (c *Map) Copy() *Map {
 		// keys preserves insertion order: FindAll/Format walk it, not c.data.
 		keys: append([]string(nil), c.keys...),
 	}
+	values := make([]keyValue, c.totalValues)
 	for k, v := range c.data {
-		cp.data[k] = append([]keyValue(nil), v...)
+		if len(v) == 0 {
+			cp.data[k] = nil
+			continue
+		}
+		copy(values, v)
+		cp.data[k] = values[:len(v):len(v)]
+		values = values[len(v):]
 	}
 	return cp
 }
@@ -394,9 +399,23 @@ func (c *Map) Set(key string, values []string) {
 	if !c.isCaseSensitive {
 		key = utils.ToLower(key)
 	}
+
+	c.set(originalKey, key, values)
+}
+
+func (c *Map) SetOne(key, value string, blocks *utils.TextBlocks) {
+	if blocks == nil || c.isCaseSensitive {
+		c.Set(key, []string{value})
+		return
+	}
+
+	c.set(key, blocks.Lower(key), []string{value})
+}
+
+func (c *Map) set(originalKey, key string, values []string) {
 	dataSlice, exists := c.data[key]
 	if !exists {
-		c.keys = append(c.keys, key)
+		c.insertKey(key)
 	}
 	oldLen := len(dataSlice)
 	for _, old := range dataSlice {
@@ -503,8 +522,16 @@ func (c *Map) Remove(key string) {
 // addKey records key in insertion order the first time it is seen.
 func (c *Map) addKey(key string) {
 	if _, ok := c.data[key]; !ok {
-		c.keys = append(c.keys, key)
+		c.insertKey(key)
 	}
+}
+
+// insertKey records a new key. Most transaction maps never receive a write.
+func (c *Map) insertKey(key string) {
+	if c.data == nil {
+		c.data = make(map[string][]keyValue)
+	}
+	c.keys = append(c.keys, key)
 }
 
 // Name returns the name of the map/collection.
@@ -519,7 +546,7 @@ const maxRetainedKeys = 128
 func (c *Map) Reset() {
 	if max(c.maxLen, len(c.data)) > maxRetainedKeys {
 		// A grown Go map keeps its table after deletes and every range walks it all.
-		c.data = map[string][]keyValue{}
+		c.data = nil
 	} else {
 		for k := range c.data {
 			delete(c.data, k)

@@ -5,6 +5,7 @@ package engine
 
 import (
 	"crypto/fips140"
+	"strings"
 
 	"github.com/ad3n/coraza/v3/testing/profile"
 )
@@ -262,6 +263,13 @@ var _ = profile.RegisterProfile(profile.Profile{
 	},
 	Tests: []profile.Test{
 		{
+			Title: "multiMatch reuses only identical Base64 inputs",
+			Stages: []profile.Stage{{Stage: profile.SubStage{
+				Input:  profile.StageInput{URI: "/?a=" + strings.Repeat("QUFB", 70) + "&b=" + strings.Repeat("QkJC", 70)},
+				Output: profile.ExpectedOutput{TriggeredRules: []int{21, 22, 23}, NonTriggeredRules: []int{24}},
+			}}},
+		},
+		{
 			Title: "transformations_multimatch",
 			Stages: []profile.Stage{
 				{
@@ -299,6 +307,10 @@ SecRule REQUEST_URI "@rx this_very_specific" \
 
 SecRule TX:matched_times "@eq 1" "id:11, phase:1, pass, log, t:none"
 SecRule TX:matched_times2 "@eq 2" "id:12, phase:1, pass, log, t:none"
+SecRule ARGS:a "@contains AAA" "id:21,phase:1,pass,log,t:none,t:base64Decode,multiMatch"
+SecRule ARGS:a "@contains aaa" "id:22,phase:1,pass,log,t:none,t:base64Decode,t:lowercase,multiMatch"
+SecRule ARGS:b "@contains BBB" "id:23,phase:1,pass,log,t:none,t:base64Decode,multiMatch"
+SecRule ARGS:b "@contains AAA" "id:24,phase:1,pass,log,t:none,t:base64Decode,multiMatch"
 `,
 })
 

@@ -217,15 +217,15 @@ func (mr MatchedRule) writeDetails(log *strings.Builder, matchData types.MatchDa
 		data = data[:maxSizeLogMessage]
 	}
 	writeQuotedField(log, "[file ", mr.Rule_.File())
-	writeQuotedField(log, " [line ", strconv.Itoa(mr.Rule_.Line()))
-	writeQuotedField(log, " [id ", strconv.Itoa(mr.Rule_.ID()))
+	writeIntField(log, " [line ", mr.Rule_.Line())
+	writeIntField(log, " [id ", mr.Rule_.ID())
 	writeQuotedField(log, " [rev ", mr.Rule_.Revision())
 	writeQuotedField(log, " [msg ", msg)
 	writeQuotedField(log, " [data ", data)
 	writeQuotedField(log, " [severity ", mr.Rule_.Severity().String())
 	writeQuotedField(log, " [ver ", mr.Rule_.Version())
-	writeQuotedField(log, " [maturity ", strconv.Itoa(mr.Rule_.Maturity()))
-	writeQuotedField(log, " [accuracy ", strconv.Itoa(mr.Rule_.Accuracy()))
+	writeIntField(log, " [maturity ", mr.Rule_.Maturity())
+	writeIntField(log, " [accuracy ", mr.Rule_.Accuracy())
 	for _, t := range mr.Rule_.Tags() {
 		writeQuotedField(log, " [tag ", t)
 	}
@@ -236,6 +236,14 @@ func (mr MatchedRule) writeDetails(log *strings.Builder, matchData types.MatchDa
 	writeQuotedField(log, " [hostname ", mr.ServerIPAddress_)
 	writeQuotedField(log, " [uri ", uri)
 	writeQuotedField(log, " [unique_id ", mr.TransactionID_)
+}
+
+func writeIntField(log *strings.Builder, prefix string, value int) {
+	var scratch [20]byte
+	log.WriteString(prefix)
+	log.WriteByte('"')
+	log.Write(strconv.AppendInt(scratch[:0], int64(value), 10))
+	log.WriteString("\"]")
 }
 
 // AppendQuote uses the same Go string escaping as fmt's %q.
@@ -324,6 +332,7 @@ func (mr MatchedRule) ErrorLog() string {
 	}
 
 	log := &strings.Builder{}
+	log.Grow(384 + len(msg) + min(len(matchData.Data()), maxSizeLogMessage))
 
 	writeQuotedField(log, "[client ", mr.ClientIPAddress_)
 	log.WriteByte(' ')

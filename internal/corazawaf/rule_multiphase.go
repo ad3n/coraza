@@ -581,7 +581,7 @@ func isMultiphaseDoubleEvaluation(tx *Transaction, phase types.RulePhase, r *Rul
 			continue
 		}
 		// The chained values already matched: skip the actions to avoid running them twice.
-		if logEvent := tx.DebugLogger().Debug(); logEvent.IsEnabled() {
+		if logEvent := tx.debugLogger.Debug(); logEvent.IsEnabled() {
 			var res strings.Builder
 			for l := 0; l <= depth; l++ {
 				if l != 0 {
@@ -622,7 +622,7 @@ func isMultiphaseMatchedChainValue(tx *Transaction, phase types.RulePhase, r *Ru
 	value := levelValueOf(mr)
 	for _, p := range matches.prior {
 		if _, ok := p.values[value]; ok {
-			tx.DebugLogger().Debug().Int("rule_id", ruleID).Int("phase", int(phase)).
+			tx.debugLogger.Debug().Int("rule_id", ruleID).Int("phase", int(phase)).
 				Str("variable", mr.Variable().Name()).Msg("Chain already matched, skipping actions enforcement")
 			return true
 		}

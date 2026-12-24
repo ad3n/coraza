@@ -5,6 +5,8 @@ package url
 
 import (
 	"strings"
+
+	utils "github.com/ad3n/coraza/v3/internal/strings"
 )
 
 // KeyValue holds a single parsed key-value pair in parse order.
@@ -24,7 +26,9 @@ type KeyValue struct {
 // it isn't fooled by many values crammed under one repeated key either.
 // It takes separators as parameter, for example: & or ; or &;
 func ParseQuery(query string, separator byte, limit int) (result map[string][]string, truncated bool) {
-	return doParseQuery(query, separator, true, limit)
+	result = make(map[string][]string)
+	truncated = WalkQuery(query, separator, limit, func(k, v string) { result[k] = append(result[k], v) })
+	return result, truncated
 }
 
 // ParseQueryOrdered parses the URL-encoded query string and returns key-value
@@ -34,6 +38,25 @@ func ParseQuery(query string, separator byte, limit int) (result map[string][]st
 // The order is important for deterministic behavior when an argument limit
 // is enforced.
 func ParseQueryOrdered(query string, separator byte, limit int) (result []KeyValue, truncated bool) {
+	truncated = WalkQuery(query, separator, limit, func(key, value string) {
+		result = append(result, KeyValue{Key: key, Value: value})
+	})
+	return result, truncated
+}
+
+func WalkQuery(query string, separator byte, limit int, add func(string, string)) bool {
+	return walkQuery(query, separator, limit, nil, add)
+}
+
+// WalkForm parses an immutable full body. Small fields can be copied
+// into transaction text without retaining a large body.
+func WalkForm(body string, limit int, blocks *utils.TextBlocks, add func(string, string)) bool {
+	return walkQuery(body, '&', limit, blocks, add)
+}
+
+func walkQuery(query string, separator byte, limit int, blocks *utils.TextBlocks, add func(string, string)) bool {
+	size := len(query)
+	total := 0
 	for query != "" {
 		key := query
 		switch i := strings.IndexByte(key, separator); {
@@ -50,53 +73,20 @@ func ParseQueryOrdered(query string, separator byte, limit int) (result []KeyVal
 		// added: checking above it would report truncation for a trailing
 		// separator once the limit was reached, even though nothing more was
 		// going to be dropped (e.g. "a=1&b=2&&" with limit=2).
-		if limit > 0 && len(result) >= limit {
-			return result, true
-		}
-		value := ""
-		if i := strings.IndexByte(key, '='); i >= 0 {
-			key, value = key[:i], key[i+1:]
-		}
-		key = queryUnescape(key)
-		value = queryUnescape(value)
-		result = append(result, KeyValue{Key: key, Value: value})
-	}
-	return result, false
-}
-
-func doParseQuery(query string, separator byte, urlUnescape bool, limit int) (m map[string][]string, truncated bool) {
-	m = make(map[string][]string)
-	total := 0
-	for query != "" {
-		key := query
-		if i := strings.IndexByte(key, separator); i >= 0 {
-			key, query = key[:i], key[i+1:]
-		} else {
-			query = ""
-		}
-		if key == "" {
-			continue
-		}
-		// See the matching comment in ParseQueryOrdered: checked after the
-		// empty-key skip so a trailing separator at the limit doesn't report
-		// truncation for a pair that was never going to be added.
 		if limit > 0 && total >= limit {
-			return m, true
+			return true
 		}
 		value := ""
 		if i := strings.IndexByte(key, '='); i >= 0 {
 			key, value = key[:i], key[i+1:]
 		}
-
-		if urlUnescape {
-			key = queryUnescape(key)
-			value = queryUnescape(value)
-		}
-
-		m[key] = append(m[key], value)
+		key = queryComponent(key, size, blocks)
+		value = queryComponent(value, size, blocks)
+		add(key, value)
 		total++
 	}
-	return m, false
+
+	return false
 }
 
 // PercentDecode replaces every '%' followed by two hexadecimal digits with the byte
@@ -111,8 +101,31 @@ func PercentDecode(input string) string {
 	return unescape(input, false)
 }
 
+// Sharing a dominant value retains at most 4 KiB beyond that value.
+// Preserve the existing copy policy for large query strings outside forms.
+func queryComponent(input string, size int, blocks *utils.TextBlocks) string {
+	if size <= 4096 || blocks == nil {
+		return queryUnescape(input, size <= 4096)
+	}
+	if strings.IndexByte(input, '%') >= 0 || strings.IndexByte(input, '+') >= 0 {
+		return unescape(input, true)
+	}
+	switch {
+	case size-len(input) <= 4096:
+		return input
+	case len(input) <= 256:
+		return blocks.Join(input)
+	default:
+		return strings.Clone(input)
+	}
+}
+
 // queryUnescape is a non-strict version of net/url.QueryUnescape.
-func queryUnescape(input string) string {
+func queryUnescape(input string, share bool) string {
+	if share && strings.IndexByte(input, '%') < 0 && strings.IndexByte(input, '+') < 0 {
+		return input
+	}
+
 	return unescape(input, true)
 }
 

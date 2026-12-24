@@ -3,11 +3,12 @@
 
 package transformations
 
-import (
-	"strconv"
-)
+import "github.com/ad3n/coraza/v3/internal/strings"
 
 func length(data string) (string, bool, error) {
-	transformedData := strconv.Itoa(len(data))
-	return transformedData, true, nil
+	return shortLength(data, nil)
+}
+
+func shortLength(data string, blocks *strings.TextBlocks) (string, bool, error) {
+	return blocks.Decimal(int64(len(data))), true, nil
 }

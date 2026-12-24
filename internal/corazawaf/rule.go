@@ -211,9 +211,10 @@ func (r *Rule) Evaluate(phase types.RulePhase, tx plugintypes.TransactionState, 
 	// collectiveMatchedValues lives across recursive calls of doEvaluate
 	var collectiveMatchedValues multiphaseMatches
 
-	logger := tx.DebugLogger()
+	transaction := tx.(*Transaction)
+	logger := transaction.debugLogger
 
-	if _, silent := logger.(*silentTransactionLogger); !silent && logger.Debug().IsEnabled() {
+	if !isSilentLogger(logger) && logger.Debug().IsEnabled() {
 		if r.ID_ == noID {
 			logger = logger.With(debuglog.Str("rule_ref", fmt.Sprintf("%s#L%d", r.File_, r.Line_)))
 		} else {
@@ -221,7 +222,7 @@ func (r *Rule) Evaluate(phase types.RulePhase, tx plugintypes.TransactionState, 
 		}
 	}
 
-	r.doEvaluate(logger, phase, tx.(*Transaction), &collectiveMatchedValues, chainLevelZero, cache)
+	r.doEvaluate(logger, phase, transaction, &collectiveMatchedValues, chainLevelZero, cache)
 }
 
 func (tx *Transaction) nextMatch(matches []types.MatchData, fields int) (*corazarules.MatchData, []types.MatchData) {
@@ -271,13 +272,13 @@ func (r *Rule) doEvaluate(logger debuglog.Logger, phase types.RulePhase, tx *Tra
 
 	var matchedValues []types.MatchData
 	// we log if we are the parent rule
-	_, silent := logger.(*silentTransactionLogger)
+	silent := isSilentLogger(logger)
 	if !silent {
 		logger.Debug().Msg("Evaluating rule")
 		defer logger.Debug().Msg("Finished rule evaluation")
 	}
 
-	ruleCol := tx.variables.rule
+	ruleCol := &tx.variables.rule
 	ruleCol.SetIndex("id", 0, r.LogID())
 	r.expandRuleMessages(tx)
 	ruleCol.SetIndex("rev", 0, r.Rev_)
@@ -355,10 +356,14 @@ func (r *Rule) doEvaluate(logger debuglog.Logger, phase types.RulePhase, tx *Tra
 			for _, arg := range fieldValues {
 				switch {
 				case r.MultiMatch:
-					args, errs = r.executeTransformationsMultimatch(args[:0], arg.Value, blocks)
+					var decoded *transformations.PhaseCache
+					if useCache {
+						decoded = &tx.variables.phaseCache
+					}
+					args, errs = r.executeTransformationsMultimatch(args[:0], arg.Value, blocks, decoded)
 					argsLen = len(args)
 				case useCache:
-					args[0], errs = r.transformArgBudget(arg.Value, cache, &tx.variables.transformationCacheBytes, blocks)
+					args[0], errs = r.transformArgBudget(arg.Value, cache, &tx.variables.phaseCache.Bytes, blocks)
 					argsLen = 1
 				default:
 					args[0], errs = r.executeTransformations(arg.Value)
@@ -555,10 +560,6 @@ func transformationCacheable(rv ruleVariableParams) bool {
 	return true
 }
 
-// maxTransformationCacheBytes bounds what the per-phase cache may hold.
-// Entries past it are not stored; rules that need them recompute.
-const maxTransformationCacheBytes = 4 << 20
-
 // transformArg runs the rule's transformations on arg through the per-phase cache.
 // Callers skip it for variables that are not transformationCacheable.
 func (r *Rule) transformArg(arg string, cache map[transformationKey]transformationValue) (string, []error) {
@@ -580,7 +581,7 @@ func (r *Rule) transformArgBudget(argValue string, cache map[transformationKey]t
 	argValueLen := len(argValue)
 
 	// Search from longest prefix (full chain) backwards for a cache hit.
-	// Best case: full chain cached → single map lookup, done.
+	// A full unchanged chain needs just one lookup.
 	// Typical case: shared prefix cached → start computing from there.
 	startIdx := 0
 	value := argValue
@@ -591,6 +592,13 @@ func (r *Rule) transformArgBudget(argValue string, cache map[transformationKey]t
 			argValue:          argValuePtr,
 			argValueLen:       argValueLen,
 			transformationsID: r.transformationPrefixIDs[i],
+		}
+		if cache[key.identityGroup()].unchanged&key.identityBit() != 0 {
+			if i == len(r.transformationPrefixIDs)-1 {
+				return argValue, nil
+			}
+			startIdx = i + 1
+			break
 		}
 		if cached, ok := cache[key]; ok {
 			if i == len(r.transformationPrefixIDs)-1 {
@@ -622,17 +630,26 @@ func (r *Rule) transformArgBudget(argValue string, cache map[transformationKey]t
 			argValueLen:       argValueLen,
 			transformationsID: r.transformationPrefixIDs[i],
 		}
-		// Charge the entry, plus the value unless it is the string of the last stored entry.
-		cost := 64
+		// Charge a full key and value (72 bytes on 64-bit platforms)
+		// per prefix, plus the result unless the previous entry owns it.
+		cost := 72
 		if len(value) != len(prev) || unsafe.StringData(value) != unsafe.StringData(prev) {
 			cost += len(value)
 		}
-		if *spent+cost > maxTransformationCacheBytes {
+		if *spent+cost > transformations.MaxCacheBytes {
 			continue
 		}
 		*spent += cost
 		prev = value
-		cache[key] = transformationValue{arg: value, errs: errs}
+		// A changed result of equal length still needs its own entry.
+		if len(errs) == 0 && len(value) == argValueLen && unsafe.StringData(value) == argValuePtr {
+			group := key.identityGroup()
+			entry := cache[group]
+			entry.unchanged |= key.identityBit()
+			cache[group] = entry
+		} else {
+			cache[key] = transformationValue{arg: value, errs: errs}
+		}
 	}
 
 	return value, errs
@@ -641,7 +658,7 @@ func (r *Rule) transformArgBudget(argValue string, cache map[transformationKey]t
 // expandRuleMessages stores the expanded msg and logdata in the RULE collection,
 // bounded like the matched rule's own copies so a large MATCHED_VAR is not kept twice.
 func (r *Rule) expandRuleMessages(tx *Transaction) {
-	ruleCol := tx.variables.rule
+	ruleCol := &tx.variables.rule
 	if r.Msg != nil {
 		ruleCol.SetIndex("msg", 0, tx.expandLogText("msg", r.Msg))
 	}
@@ -672,7 +689,7 @@ func (r *Rule) matchVariable(tx *Transaction, m *corazarules.MatchData) {
 		rid = r.ParentID_
 	}
 	if m.Variable() != variables.Unknown {
-		tx.DebugLogger().Debug().
+		tx.debugLogger.Debug().
 			Int("rule_id", rid).
 			Str("variable_name", m.Variable().Name()).
 			Str("key", m.Key()).
@@ -691,7 +708,7 @@ func (r *Rule) matchVariable(tx *Transaction, m *corazarules.MatchData) {
 		}
 		for _, a := range r.actions {
 			if a.Function.Type() == plugintypes.ActionTypeNondisruptive {
-				tx.DebugLogger().Debug().Str("action", a.Name).Msg("Evaluating action")
+				tx.debugLogger.Debug().Str("action", a.Name).Msg("Evaluating action")
 				a.Function.Evaluate(r, tx)
 			}
 		}
@@ -977,12 +994,12 @@ func (r *Rule) executeOperator(data string, variable variables.RuleVariable, tx 
 	return
 }
 
-func (r *Rule) executeTransformationsMultimatch(dst []string, value string, blocks *utils.TextBlocks) ([]string, []error) {
+func (r *Rule) executeTransformationsMultimatch(dst []string, value string, blocks *utils.TextBlocks, decoded *transformations.PhaseCache) ([]string, []error) {
 	// The original value will be evaluated
 	dst = append(dst, value)
 	var errs []error
 	for _, t := range r.transformations {
-		transformedValue, changed, err := t.Apply(value, blocks)
+		transformedValue, changed, err := t.ApplyMulti(value, blocks, decoded)
 		if err != nil {
 			errs = append(errs, err)
 			continue

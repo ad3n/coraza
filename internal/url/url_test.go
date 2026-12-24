@@ -134,9 +134,13 @@ var queryUnescapePayloads = map[string]string{
 
 func TestQueryUnescape(t *testing.T) {
 	for k, v := range queryUnescapePayloads {
-		if out := queryUnescape(k); out != v {
-			t.Errorf("Error parsing %q, got %q and expected %q", k, out, v)
-		}
+		t.Run(k, func(t *testing.T) {
+			for _, share := range []bool{true, false} {
+				if out := queryUnescape(k, share); out != v {
+					t.Errorf("queryUnescape(%q, %v) = %q, want %q", k, share, out, v)
+				}
+			}
+		})
 	}
 }
 
@@ -164,7 +168,7 @@ func TestPercentDecode(t *testing.T) {
 func BenchmarkQueryUnescape(b *testing.B) {
 	for i := 0; i < b.N; i++ {
 		for k := range queryUnescapePayloads {
-			queryUnescape(k)
+			queryUnescape(k, true)
 		}
 	}
 }

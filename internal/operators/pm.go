@@ -35,11 +35,10 @@ import (
 // SecRule ARGS "@pm <script> javascript: onerror=" "id:171,deny"
 // ```
 type pm struct {
-	matcher ahocorasick.AhoCorasick
-	// minLen is the length of the shortest pattern. If the input is shorter
-	// than this, no pattern can match and we skip the Aho-Corasick automaton.
+	matcher  ahocorasick.AhoCorasick
+	extended *phraseFilter
 	unique   []string
-	minLen   int
+	minLen   int // length of the shortest pattern
 	prefixes [32]uint64
 }
 
@@ -70,8 +69,16 @@ func newPhraseMatcher(m ahocorasick.AhoCorasick, patterns []string) *pm {
 	o := &pm{matcher: m, minLen: minPatternLen(patterns)}
 	if o.minLen >= 2 {
 		unique := len(patterns) <= 16
+		// Large dictionaries often share three-byte prefixes. A second
+		// check covers up to sixteen bytes without storing the phrases.
+		if !unique && o.minLen >= 4 && o.minLen <= 128 {
+			o.extended = &phraseFilter{entries: make([]phraseEntry, 0, min(len(patterns), 2048))}
+		}
 		for _, pattern := range patterns {
 			h := phrasePrefix(pattern, o.minLen)
+			if o.extended != nil {
+				o.extended.add(h, pattern)
+			}
 			bit := uint64(1) << (h & 63)
 			if len(pattern) > 128 || o.prefixes[h>>6]&bit != 0 {
 				unique = false
@@ -99,15 +106,68 @@ func phrasePrefix(s string, shortest int) uint32 {
 	return h & 2047
 }
 
+// A bucket can contain several lengths, even when phrases share their
+// first three bytes. Store one signature per phrase, without retaining
+// the dictionary. Links are one-based so an empty bucket needs no setup.
+type phraseFilter struct {
+	entries []phraseEntry
+	heads   [2048]uint16
+}
+
+type phraseEntry struct {
+	hash   uint32
+	next   uint16
+	length uint8
+}
+
+func phraseHash(s string) uint32 {
+	var h uint32
+	for i := 0; i < len(s); i++ {
+		h = h*16777619 ^ uint32(s[i]|32)
+	}
+	return h
+}
+
+func (f *phraseFilter) add(prefix uint32, pattern string) {
+	// An empty chain forces a full search when the bounded index fills.
+	if len(f.entries) == cap(f.entries) {
+		f.heads[prefix] = 0
+		return
+	}
+	n := min(len(pattern), 16)
+	f.entries = append(f.entries, phraseEntry{hash: phraseHash(pattern[:n]), next: f.heads[prefix], length: uint8(n)})
+	f.heads[prefix] = uint16(len(f.entries))
+}
+
+func (f *phraseFilter) possible(prefix uint32, value string) bool {
+	// Bound work on dense buckets. A collision or a long chain sends
+	// the whole input through Aho-Corasick for selection and capture.
+	link := f.heads[prefix]
+	if link == 0 {
+		return true
+	}
+	for i := 0; link != 0 && i < 8; i++ {
+		entry := f.entries[link-1]
+		if len(value) >= int(entry.length) && phraseHash(value[:entry.length]) == entry.hash {
+			return true
+		}
+		link = entry.next
+	}
+	return link != 0
+}
+
 func (o *pm) Evaluate(tx plugintypes.TransactionState, value string) bool {
 	if len(value) < o.minLen {
 		return false
 	}
 	// Bound the extra scan for large bodies and bypass short phrases.
-	if o.minLen >= 2 && len(value) <= 128 {
+	if o.minLen >= 2 && len(value) <= 16<<10 {
 		for i := 0; i <= len(value)-o.minLen; i++ {
 			h := phrasePrefix(value[i:], o.minLen)
 			if o.prefixes[h>>6]&(1<<(h&63)) != 0 {
+				if o.extended != nil && !o.extended.possible(h, value[i:]) {
+					continue
+				}
 				// No earlier position can match. With distinct prefix hashes
 				// there cannot be a longer match at this position either.
 				for _, phrase := range o.unique {

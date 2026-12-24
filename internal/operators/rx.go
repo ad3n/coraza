@@ -58,24 +58,29 @@ import (
 // SecRule REQUEST_URI "@rx ^/api/v(\d+)" "id:182,setvar:tx.api_version=%{TX.1}"
 // ```
 type rx struct {
-	re           *regexp.Regexp
-	minLen       int
-	prefilter    func(string) bool // returns true if regex might match; nil = no prefilter
-	exactMatch   string            // non-empty: pattern is ^literal$; skip NFA entirely
-	exactMatchCI bool              // true when exactMatch uses case-insensitive comparison
-	bytewise     bool              // true: retry non-ASCII values with each byte as a character
+	sparse        *sparseRegexp
+	re            *regexp.Regexp
+	prefilter     func(string) bool // returns true if regex might match; nil = no prefilter
+	exactMatch    string            // non-empty: pattern is ^literal$; skip NFA entirely
+	minLen        int
+	directCapture bool
+	exactMatchCI  bool // true when exactMatch uses case-insensitive comparison
+	wholeInput    bool
+	bytewise      bool // true: retry non-ASCII values with each byte as a character
 }
 
 // rxCompiled holds all compile-time artifacts for a regex pattern so they can
 // be computed once and shared via memoize when the same pattern appears in
 // multiple rules.
 type rxCompiled struct {
-	re           *regexp.Regexp
-	minLen       int
-	prefilter    func(string) bool
-	exactMatch   string
-	exactMatchCI bool
-	bytewise     bool
+	sparse        *sparseRegexp
+	re            *regexp.Regexp
+	prefilter     func(string) bool
+	exactMatch    string
+	minLen        int
+	directCapture bool
+	exactMatchCI  bool
+	bytewise      bool
 }
 
 var _ plugintypes.Operator = (*rx)(nil)
@@ -134,8 +139,8 @@ func newRX(options plugintypes.OperatorOptions) (plugintypes.Operator, error) {
 }
 
 func newStaticRX(options plugintypes.OperatorOptions) (plugintypes.Operator, error) {
-	options.Arguments = pcreSpaceClasses(options.Arguments)
-	options.Arguments = asciiFold(options.Arguments)
+	spaced, validation := pcreSpaceClasses(options.Arguments)
+	options.Arguments, validation = asciiFold(spaced, validation)
 
 	var data string
 	if shouldNotUseMultilineRegexesOperatorByDefault {
@@ -169,7 +174,23 @@ func newStaticRX(options plugintypes.OperatorOptions) (plugintypes.Operator, err
 		if err != nil {
 			return nil, err
 		}
-		c := &rxCompiled{re: re, bytewise: countsMultibyte(data)}
+		// The validation tree predates the mode prefix. With the default
+		// anchors, (?s) can only affect a dot. Reparse whenever in doubt.
+		parsed := validation
+		if parsed == nil || !shouldNotUseMultilineRegexesOperatorByDefault || hasUnescapedDot(options.Arguments) {
+			parsed, err = syntax.Parse(data, syntax.Perl)
+		}
+		if err != nil {
+			// Keep the successfully compiled matcher without optional analysis.
+			return &rxCompiled{re: re}, nil
+		}
+		minimum, bytewise, fullGroup := analyzeRX(parsed)
+		c := &rxCompiled{
+			re:            re,
+			sparse:        sparseProgram(data, parsed),
+			bytewise:      bytewise,
+			directCapture: minimum > 0 && (re.NumSubexp() == 0 || (re.NumSubexp() == 1 && fullGroup)),
+		}
 		if options.RxPreFilterEnabled {
 			c.minLen = minMatchLength(data)
 			c.prefilter = prefilterFunc(data)
@@ -192,13 +213,30 @@ func newStaticRX(options plugintypes.OperatorOptions) (plugintypes.Operator, err
 	}
 	c := compiled.(*rxCompiled)
 	return &rx{
-		re:           c.re,
-		minLen:       c.minLen,
-		prefilter:    c.prefilter,
-		exactMatch:   c.exactMatch,
-		exactMatchCI: c.exactMatchCI,
-		bytewise:     c.bytewise,
+		re:            c.re,
+		sparse:        c.sparse,
+		minLen:        c.minLen,
+		prefilter:     c.prefilter,
+		exactMatch:    c.exactMatch,
+		exactMatchCI:  c.exactMatchCI,
+		directCapture: c.directCapture,
+		bytewise:      c.bytewise,
+		wholeInput:    options.Arguments == "^.*$" || options.Arguments == ".*",
 	}, nil
+}
+
+// A backslash quotes the next byte for this scan. Dots in character
+// classes and quoted literals can conservatively trigger a fresh parse.
+func hasUnescapedDot(expr string) bool {
+	for i := 0; i < len(expr); i++ {
+		switch expr[i] {
+		case '\\':
+			i++
+		case '.':
+			return true
+		}
+	}
+	return false
 }
 
 // CharMatchOnly turns off the retry with each byte as a character. A negated rule
@@ -234,19 +272,39 @@ func (o *rx) Evaluate(tx plugintypes.TransactionState, value string) bool {
 		return ok
 	}
 
-	if o.match(tx, value, false) {
+	if o.wholeInput {
+		if tx.Capturing() {
+			tx.CaptureField(0, value)
+		}
+
+		return true
+	}
+
+	if (o.sparse == nil || sparsePossible(o.sparse, value, false)) && o.match(tx, value) {
 		return true
 	}
 	if o.bytewise && !isASCII(value) {
-		return o.match(tx, bytesAsRunes(value), true)
+		// Check byte reachability before expanding every byte into a rune.
+		return (o.sparse == nil || sparsePossible(o.sparse, value, true)) && o.matchBytes(tx, value)
 	}
 	return false
 }
 
-// match runs the expression on value. When asRunes is set, value came from
-// bytesAsRunes and captures are turned back into the original bytes.
-func (o *rx) match(tx plugintypes.TransactionState, value string, asRunes bool) bool {
+func (o *rx) match(tx plugintypes.TransactionState, value string) bool {
 	if tx.Capturing() {
+		// FindString conflates an empty match with a miss. Only use it when
+		// the expression consumes input and all captures span the match.
+		if o.directCapture {
+			matched := o.re.FindString(value)
+			if matched == "" {
+				return false
+			}
+			tx.CaptureField(0, matched)
+			if o.re.NumSubexp() == 1 {
+				tx.CaptureField(1, matched)
+			}
+			return true
+		}
 		// FindStringSubmatchIndex returns a slice of index pairs [start0, end0, start1, end1, ...]
 		// instead of allocating new strings for each capture group. We then slice the original
 		// input value[start:end] to get zero-allocation substrings.
@@ -265,9 +323,6 @@ func (o *rx) match(tx plugintypes.TransactionState, value string, asRunes bool) 
 			// (e.g. an optional group like (foo)? when foo is absent).
 			if match[2*i] >= 0 {
 				field := value[match[2*i]:match[2*i+1]]
-				if asRunes {
-					field = runesAsBytes(field)
-				}
 				tx.CaptureField(i, field)
 			} else {
 				tx.CaptureField(i, "")
@@ -282,8 +337,10 @@ func (o *rx) match(tx plugintypes.TransactionState, value string, asRunes bool) 
 // binaryRx is exactly the same as rx, but using the binaryregexp package for matching
 // arbitrary bytes.
 type binaryRX struct {
-	re       *binaryregexp.Regexp
-	required string
+	re            *binaryregexp.Regexp
+	sparse        *sparseRegexp
+	required      string
+	directCapture bool
 }
 
 var _ plugintypes.Operator = (*binaryRX)(nil)
@@ -297,9 +354,17 @@ func newBinaryRX(data string, options plugintypes.OperatorOptions) (plugintypes.
 		}
 
 		op := &binaryRX{re: re}
-		if options.RxPreFilterEnabled {
+		if options.RxPreFilterEnabled || re.NumSubexp() == 0 || len(data) > binarySparseMin {
 			parsed, err := binarysyntax.Parse(data, binarysyntax.Perl)
-			if err == nil {
+			if err != nil {
+				return op, nil
+			}
+
+			if len(data) > binarySparseMin {
+				op.sparse = binarySparseProgram(parsed)
+			}
+			op.directCapture = re.NumSubexp() == 0 && consumesByte(parsed)
+			if options.RxPreFilterEnabled {
 				required := requiredBinaryASCII(parsed)
 				for i, mask := range required {
 					if mask != 0 {
@@ -319,12 +384,59 @@ func newBinaryRX(data string, options plugintypes.OperatorOptions) (plugintypes.
 	return compiled.(*binaryRX), nil
 }
 
+// FindString cannot distinguish an empty match from a miss. Only
+// bypass submatch extraction if every branch consumes at least one byte.
+func consumesByte(re *binarysyntax.Regexp) bool {
+	switch re.Op {
+	case binarysyntax.OpLiteral:
+		return len(re.Rune) > 0
+	case binarysyntax.OpCharClass, binarysyntax.OpAnyChar, binarysyntax.OpAnyCharNotNL:
+		return true
+	case binarysyntax.OpPlus:
+		return consumesByte(re.Sub[0])
+	case binarysyntax.OpRepeat:
+		return re.Min > 0 && consumesByte(re.Sub[0])
+	case binarysyntax.OpConcat:
+		for _, sub := range re.Sub {
+			if consumesByte(sub) {
+				return true
+			}
+		}
+	case binarysyntax.OpAlternate:
+		for _, sub := range re.Sub {
+			if !consumesByte(sub) {
+				return false
+			}
+		}
+		return len(re.Sub) > 0
+	}
+	return false
+}
+
 func (o *binaryRX) Evaluate(tx plugintypes.TransactionState, value string) bool {
+	// The binary engine reports literal prefixes in bytes, including
+	// bytes that are not valid UTF-8. Leave captures to the matcher.
+	if prefix, _ := o.re.LiteralPrefix(); prefix != "" && !strings.Contains(value, prefix) {
+		return false
+	}
 	if o.required != "" && !strings.Contains(value, o.required) {
+		return false
+	}
+	if o.sparse != nil && !sparsePossible(o.sparse, value, true) {
 		return false
 	}
 
 	if tx.Capturing() {
+		if o.directCapture {
+			matched := o.re.FindString(value)
+			if matched == "" {
+				return false
+			}
+
+			tx.CaptureField(0, matched)
+			return true
+		}
+
 		match := o.re.FindStringSubmatch(value)
 		if len(match) == 0 {
 			return false

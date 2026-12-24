@@ -32,6 +32,7 @@ import (
 	"github.com/ad3n/coraza/v3/internal/corazatypes"
 	"github.com/ad3n/coraza/v3/internal/environment"
 	stringsutil "github.com/ad3n/coraza/v3/internal/strings"
+	"github.com/ad3n/coraza/v3/internal/transformations"
 	urlutil "github.com/ad3n/coraza/v3/internal/url"
 	"github.com/ad3n/coraza/v3/types"
 	"github.com/ad3n/coraza/v3/types/variables"
@@ -124,6 +125,7 @@ type Transaction struct {
 	ruleFieldValues []collections.FieldValue
 	matches         matchStorage
 	matchText       stringsutil.TextBlocks
+	idBlock         strings.Builder
 	matchSlots      []firstMatch
 	ruleSlots       []corazarules.MatchedRule
 	targetSlots     []ruleVariableParams
@@ -252,88 +254,88 @@ func (tx *Transaction) Variables() plugintypes.TransactionVariables {
 func (tx *Transaction) Collection(idx variables.RuleVariable) collection.Collection {
 	switch idx {
 	case variables.ResponseContentType:
-		return tx.variables.responseContentType
+		return &tx.variables.responseContentType
 	case variables.UniqueID:
-		return tx.variables.uniqueID
+		return &tx.variables.uniqueID
 	case variables.ArgsCombinedSize:
 		return tx.variables.argsCombinedSize
 	case variables.AuthType:
-		return tx.variables.authType
+		return &tx.variables.authType
 	case variables.FullRequest:
 		tx.setFullRequest()
-		return tx.variables.fullRequest
+		return &tx.variables.fullRequest
 	case variables.PathInfo:
-		return tx.variables.pathInfo
+		return &tx.variables.pathInfo
 	case variables.FilesCombinedSize:
-		return tx.variables.filesCombinedSize
+		return &tx.variables.filesCombinedSize
 	case variables.FullRequestLength:
-		return tx.variables.fullRequestLength
+		return &tx.variables.fullRequestLength
 	case variables.InboundDataError:
-		return tx.variables.inboundDataError
+		return &tx.variables.inboundDataError
 	case variables.MatchedVar:
-		return tx.variables.matchedVar
+		return &tx.variables.matchedVar
 	case variables.MatchedVarName:
-		return tx.variables.matchedVarName
+		return &tx.variables.matchedVarName
 	case variables.MultipartDataAfter:
-		return tx.variables.multipartDataAfter
+		return &tx.variables.multipartDataAfter
 	case variables.OutboundDataError:
-		return tx.variables.outboundDataError
+		return &tx.variables.outboundDataError
 	case variables.QueryString:
-		return tx.variables.queryString
+		return &tx.variables.queryString
 	case variables.RemoteAddr:
-		return tx.variables.remoteAddr
+		return &tx.variables.remoteAddr
 	case variables.RemoteHost:
-		return tx.variables.remoteHost
+		return &tx.variables.remoteHost
 	case variables.RemotePort:
-		return tx.variables.remotePort
+		return &tx.variables.remotePort
 	case variables.ReqbodyError:
-		return tx.variables.reqbodyError
+		return &tx.variables.reqbodyError
 	case variables.ReqbodyErrorMsg:
-		return tx.variables.reqbodyErrorMsg
+		return &tx.variables.reqbodyErrorMsg
 	case variables.ReqbodyProcessorError:
-		return tx.variables.reqbodyProcessorError
+		return &tx.variables.reqbodyProcessorError
 	case variables.ReqbodyProcessorErrorMsg:
-		return tx.variables.reqbodyProcessorErrorMsg
+		return &tx.variables.reqbodyProcessorErrorMsg
 	case variables.ReqbodyProcessor:
-		return tx.variables.reqbodyProcessor
+		return &tx.variables.reqbodyProcessor
 	case variables.RequestBasename:
-		return tx.variables.requestBasename
+		return &tx.variables.requestBasename
 	case variables.RequestBody:
-		return tx.variables.requestBody
+		return &tx.variables.requestBody
 	case variables.RequestBodyLength:
-		return tx.variables.requestBodyLength
+		return &tx.variables.requestBodyLength
 	case variables.RequestFilename:
-		return tx.variables.requestFilename
+		return &tx.variables.requestFilename
 	case variables.RequestLine:
-		return tx.variables.requestLine
+		return &tx.variables.requestLine
 	case variables.RequestMethod:
-		return tx.variables.requestMethod
+		return &tx.variables.requestMethod
 	case variables.RequestProtocol:
-		return tx.variables.requestProtocol
+		return &tx.variables.requestProtocol
 	case variables.RequestURI:
-		return tx.variables.requestURI
+		return &tx.variables.requestURI
 	case variables.RequestURIRaw:
-		return tx.variables.requestURIRaw
+		return &tx.variables.requestURIRaw
 	case variables.ResponseBody:
-		return tx.variables.responseBody
+		return &tx.variables.responseBody
 	case variables.ResponseContentLength:
-		return tx.variables.responseContentLength
+		return &tx.variables.responseContentLength
 	case variables.ResponseProtocol:
-		return tx.variables.responseProtocol
+		return &tx.variables.responseProtocol
 	case variables.ResponseStatus:
-		return tx.variables.responseStatus
+		return &tx.variables.responseStatus
 	case variables.ServerAddr:
-		return tx.variables.serverAddr
+		return &tx.variables.serverAddr
 	case variables.ServerName:
-		return tx.variables.serverName
+		return &tx.variables.serverName
 	case variables.ServerPort:
-		return tx.variables.serverPort
+		return &tx.variables.serverPort
 	case variables.HighestSeverity:
-		return tx.variables.highestSeverity
+		return &tx.variables.highestSeverity
 	case variables.StatusLine:
-		return tx.variables.statusLine
+		return &tx.variables.statusLine
 	case variables.Duration:
-		return tx.variables.duration
+		return &tx.variables.duration
 	case variables.ResponseHeadersNames:
 		return tx.variables.responseHeadersNames
 	case variables.RequestHeadersNames:
@@ -347,25 +349,25 @@ func (tx *Transaction) Collection(idx variables.RuleVariable) collection.Collect
 	case variables.ArgsPath:
 		return tx.variables.argsPath
 	case variables.FilesSizes:
-		return tx.variables.filesSizes
+		return &tx.variables.filesSizes
 	case variables.FilesNames:
-		return tx.variables.filesNames
+		return &tx.variables.filesNames
 	case variables.FilesTmpContent:
-		return tx.variables.filesTmpContent
+		return &tx.variables.filesTmpContent
 	case variables.MultipartFilename:
-		return tx.variables.multipartFilename
+		return &tx.variables.multipartFilename
 	case variables.MultipartFilenameCharset:
-		return tx.variables.multipartFilenameCharset
+		return &tx.variables.multipartFilenameCharset
 	case variables.MultipartFilenameLanguage:
-		return tx.variables.multipartFilenameLanguage
+		return &tx.variables.multipartFilenameLanguage
 	case variables.MultipartName:
-		return tx.variables.multipartName
+		return &tx.variables.multipartName
 	case variables.MatchedVarsNames:
 		return tx.variables.matchedVarsNames
 	case variables.MatchedVars:
 		return tx.variables.matchedVars
 	case variables.Files:
-		return tx.variables.files
+		return &tx.variables.files
 	case variables.RequestCookies:
 		return tx.variables.requestCookies
 	case variables.RequestHeaders:
@@ -373,11 +375,11 @@ func (tx *Transaction) Collection(idx variables.RuleVariable) collection.Collect
 	case variables.ResponseHeaders:
 		return tx.variables.responseHeaders
 	case variables.Geo:
-		return tx.variables.geo
+		return &tx.variables.geo
 	case variables.RequestCookiesNames:
 		return tx.variables.requestCookiesNames
 	case variables.FilesTmpNames:
-		return tx.variables.filesTmpNames
+		return &tx.variables.filesTmpNames
 	case variables.ArgsNames:
 		return tx.variables.argsNames
 	case variables.ArgsGetNames:
@@ -385,66 +387,66 @@ func (tx *Transaction) Collection(idx variables.RuleVariable) collection.Collect
 	case variables.ArgsPostNames:
 		return tx.variables.argsPostNames
 	case variables.ResBodyProcessor:
-		return tx.variables.resBodyProcessor
+		return &tx.variables.resBodyProcessor
 	case variables.ResBodyError:
-		return tx.variables.resBodyError
+		return &tx.variables.resBodyError
 	case variables.ResBodyErrorMsg:
-		return tx.variables.resBodyErrorMsg
+		return &tx.variables.resBodyErrorMsg
 	case variables.ResBodyProcessorError:
-		return tx.variables.resBodyProcessorError
+		return &tx.variables.resBodyProcessorError
 	case variables.ResBodyProcessorErrorMsg:
-		return tx.variables.resBodyProcessorErrorMsg
+		return &tx.variables.resBodyProcessorErrorMsg
 	case variables.TX:
-		return tx.variables.tx
+		return &tx.variables.tx
 	case variables.Rule:
-		return tx.variables.rule
+		return &tx.variables.rule
 	case variables.JSON:
 		// TODO(anuraaga): This collection seems to be missing.
 		return nil
 	case variables.Env:
-		return tx.variables.env
+		return &tx.variables.env
 	case variables.UrlencodedError:
-		return tx.variables.urlencodedError
+		return &tx.variables.urlencodedError
 	case variables.URIParseError:
-		return tx.variables.uriParseError
+		return &tx.variables.uriParseError
 	case variables.ResponseArgs:
-		return tx.variables.responseArgs
+		return &tx.variables.responseArgs
 	case variables.ResponseXML:
-		return tx.variables.responseXML
+		return &tx.variables.responseXML
 	case variables.RequestXML:
-		return tx.variables.requestXML
+		return &tx.variables.requestXML
 	case variables.XML:
 		return tx.variables.xml
 	case variables.MultipartPartHeaders:
-		return tx.variables.multipartPartHeaders
+		return &tx.variables.multipartPartHeaders
 	case variables.MultipartStrictError:
-		return tx.variables.multipartStrictError
+		return &tx.variables.multipartStrictError
 	case variables.MultipartDuplicatePartHeader:
-		return tx.variables.multipartDuplicatePartHeader
+		return &tx.variables.multipartDuplicatePartHeader
 	case variables.MultipartInvalidQuoting:
-		return tx.variables.multipartInvalidQuoting
+		return &tx.variables.multipartInvalidQuoting
 	case variables.MultipartFileLimitExceeded:
-		return tx.variables.multipartFileLimitExceeded
+		return &tx.variables.multipartFileLimitExceeded
 	case variables.Time:
-		return tx.variables.time
+		return &tx.variables.time
 	case variables.TimeDay:
-		return tx.variables.timeDay
+		return &tx.variables.timeDay
 	case variables.TimeEpoch:
-		return tx.variables.timeEpoch
+		return &tx.variables.timeEpoch
 	case variables.TimeHour:
-		return tx.variables.timeHour
+		return &tx.variables.timeHour
 	case variables.TimeMin:
-		return tx.variables.timeMin
+		return &tx.variables.timeMin
 	case variables.TimeMon:
-		return tx.variables.timeMon
+		return &tx.variables.timeMon
 	case variables.TimeSec:
-		return tx.variables.timeSec
+		return &tx.variables.timeSec
 	case variables.TimeWday:
-		return tx.variables.timeWday
+		return &tx.variables.timeWday
 	case variables.TimeYear:
-		return tx.variables.timeYear
+		return &tx.variables.timeYear
 	case variables.ArgumentsLimitReached:
-		return tx.variables.argumentsLimitReached
+		return &tx.variables.argumentsLimitReached
 	}
 
 	return collections.Noop
@@ -483,9 +485,19 @@ func (tx *Transaction) Allow(allowType corazatypes.AllowType) {
 	}
 }
 
+// DebugEventFor avoids publishing a transaction logger for a single event.
+// An embedding plugin may override DebugLogger, so honor its implementation.
+func (tx *Transaction) DebugEventFor(state plugintypes.TransactionState) debuglog.Event {
+	if state != tx {
+		return state.DebugLogger().Debug()
+	}
+
+	return tx.debugLogger.Debug()
+}
+
 func (tx *Transaction) DebugLogger() debuglog.Logger {
 	if _, ok := tx.debugLogger.(*unconfiguredLogger); ok {
-		tx.debugLogger = &silentTransactionLogger{tx.debugLogger.With(debuglog.Str("tx_id", tx.id))}
+		tx.debugLogger = &silentTransactionLogger{Logger: tx.debugLogger, id: tx.id}
 	}
 
 	return tx.debugLogger
@@ -521,7 +533,9 @@ func (tx *Transaction) setFullRequest() {
 	}
 	sb.WriteByte('\n')
 	if tx.RequestBodyAccess {
-		if reader, err := tx.requestBodyBuffer.Reader(); err == nil {
+		if tx.requestBodyBuffer.writer == nil {
+			sb.Write(tx.requestBodyBuffer.buffer.Bytes())
+		} else if reader, err := tx.requestBodyBuffer.Reader(); err == nil {
 			_, _ = io.Copy(&sb, reader)
 		}
 	}
@@ -537,10 +551,9 @@ func (tx *Transaction) AddRequestHeader(key string, value string) {
 	if key == "" {
 		return
 	}
-	keyl := strings.ToLower(key)
 	// Edge SP/HTAB is not part of a field value (RFC 9110, 5.5); the next hop drops it.
 	value = strings.Trim(value, " \t")
-	tx.variables.requestHeaders.Add(key, value)
+	keyl := tx.variables.requestHeaders.AddHeader(key, value)
 
 	switch keyl {
 	case "authorization":
@@ -605,10 +618,9 @@ func (tx *Transaction) AddResponseHeader(key string, value string) {
 	if key == "" {
 		return
 	}
-	keyl := strings.ToLower(key)
 	// Edge SP/HTAB is not part of a field value (RFC 9110, 5.5).
 	value = strings.Trim(value, " \t")
-	tx.variables.responseHeaders.Add(key, value)
+	keyl := tx.variables.responseHeaders.AddHeader(key, value)
 
 	// Most headers can be managed like that
 	if keyl == "content-type" {
@@ -639,7 +651,7 @@ func (tx *Transaction) resetCaptures() {
 	tx.debugLogger.Debug().
 		Msg("Reseting captured variables")
 	// We reset capture 0-9
-	ctx := tx.variables.tx
+	ctx := &tx.variables.tx
 	// RUNE 48 = 0
 	// RUNE 57 = 9
 	for i := rune(48); i <= 57; i++ {
@@ -721,6 +733,10 @@ func (tx *Transaction) textBlocks() *stringsutil.TextBlocks {
 	return &tx.matchText
 }
 
+func (tx *Transaction) SetTXValue(key, value string) {
+	tx.variables.tx.SetOne(key, value, tx.textBlocks())
+}
+
 // matchVariable creates MATCHED_* variables required by chains and macro expansions
 // MATCHED_VARS, MATCHED_VAR, MATCHED_VAR_NAME, MATCHED_VARS_NAMES
 func (tx *Transaction) matchVariable(match *corazarules.MatchData) {
@@ -735,7 +751,15 @@ func (tx *Transaction) matchVariable(match *corazarules.MatchData) {
 
 	v := &tx.variables
 	varName := name
+	var static txMatchName
+	if hasColon && named == variables.TX {
+		static = tx.WAF.Rules.txNames[match.Key_]
+	}
+
 	switch {
+	case static.name != "":
+		varName = static.name
+		v.matchedVars.AddFolded(varName, static.folded, match.Value_)
 	case hasColon:
 		varName = v.matchNames.AddTo(v.matchedVars, name, match.Key_, match.Value_, v.matchedVarName.Get(), tx.textBlocks())
 	default:
@@ -759,7 +783,7 @@ func (tx *Transaction) MatchRule(r *Rule, mds []types.MatchData) {
 	// Unset rules retain RuleSeverityUnset (-1) and are skipped here,
 	// matching ModSecurity v2/v3 semantics.
 	if r.Severity_ != types.RuleSeverityUnset {
-		hs := tx.variables.highestSeverity
+		hs := &tx.variables.highestSeverity
 		currentVal, _ := strconv.Atoi(hs.Get())
 		if r.Severity_.Int() < currentVal {
 			hs.Set(strconv.Itoa(r.Severity_.Int()))
@@ -828,9 +852,15 @@ func (tx *Transaction) GetStopWatch() string {
 		sum += r
 	}
 	diff := time.Now().UnixNano() - ts
-	sw := fmt.Sprintf("%d %d; combined=%d, p1=%d, p2=%d, p3=%d, p4=%d, p5=%d",
-		ts, diff, sum, tx.stopWatches[1], tx.stopWatches[2], tx.stopWatches[3], tx.stopWatches[4], tx.stopWatches[5])
-	return sw
+	var scratch [208]byte // Eight signed int64 values and their separators.
+	sw := strconv.AppendInt(scratch[:0], ts, 10)
+	sw = strconv.AppendInt(append(sw, ' '), diff, 10)
+	sw = strconv.AppendInt(append(sw, "; combined="...), sum, 10)
+	for phase := types.RulePhase(1); phase <= 5; phase++ {
+		sw = append(sw, ',', ' ', 'p', '0'+byte(phase), '=')
+		sw = strconv.AppendInt(sw, tx.stopWatches[phase], 10)
+	}
+	return string(sw)
 }
 
 func (tx *Transaction) resetRuleFieldValues() {
@@ -866,9 +896,9 @@ func (tx *Transaction) readRuleFieldValues(dst []collections.FieldValue, rv rule
 		}
 	}
 
-	dst = collections.AppendFieldValues(dst, col, rv.KeyStr, rv.KeyRx)
+	dst = collections.AppendFieldValues(dst, col, rv.KeyStr, rv.KeyRx, &tx.matchText)
 	if rv.Variable == variables.RequestHeaders && !rv.Count {
-		dst = collections.AppendFieldValues(dst, tx.variables.requestHeadersJoined, rv.KeyStr, rv.KeyRx)
+		dst = collections.AppendFieldValues(dst, &tx.variables.requestHeadersJoined, rv.KeyStr, rv.KeyRx, &tx.matchText)
 	}
 
 	if len(dst) > 0 && (len(rv.Exceptions) > 0 || len(removed) > 0) {
@@ -876,7 +906,7 @@ func (tx *Transaction) readRuleFieldValues(dst []collections.FieldValue, rv rule
 	}
 
 	if rv.Count {
-		return append(dst[:0], collections.FieldValue{Variable: rv.Variable, Key: rv.KeyStr, Value: strconv.Itoa(len(dst))})
+		return append(dst[:0], collections.FieldValue{Variable: rv.Variable, Key: rv.KeyStr, Value: tx.matchText.Decimal(int64(len(dst)))})
 	}
 
 	return dst
@@ -1062,12 +1092,28 @@ func (tx *Transaction) GetRuleRemoveByIDRanges() [][2]int {
 	return tx.ruleRemoveByIDRanges
 }
 
+// Generated IDs may outlive a transaction. Only append to unpublished
+// space and discard the whole block when full. Caller IDs never enter it.
+func (tx *Transaction) nextID() string {
+	var id [19]byte
+	stringsutil.FillRandom(id[:])
+	b := &tx.idBlock
+	if b.Cap()-b.Len() < len(id) {
+		b.Reset()
+		b.Grow(256)
+	}
+
+	start := b.Len()
+	b.Write(id[:])
+	return b.String()[start:]
+}
+
 // ProcessConnection should be called at very beginning of a request process, it is
 // expected to be executed prior to the virtual host resolution, when the
 // connection arrives on the server.
 func (tx *Transaction) ProcessConnection(client string, cPort int, server string, sPort int) {
-	p := strconv.Itoa(cPort)
-	p2 := strconv.Itoa(sPort)
+	p := tx.matchText.Decimal(int64(cPort))
+	p2 := tx.matchText.Decimal(int64(sPort))
 
 	tx.variables.remoteAddr.Set(client)
 	// No reverse lookup is made: REMOTE_HOST holds the client address.
@@ -1081,11 +1127,7 @@ func (tx *Transaction) ProcessConnection(client string, cPort int, server string
 // Arguments are processed in the order they appear in the URI to ensure deterministic
 // behavior when the argument limit is reached.
 func (tx *Transaction) ExtractGetArguments(uri string) {
-	pairs, truncated := urlutil.ParseQueryOrdered(uri, '&', tx.WAF.ArgumentLimit)
-	for _, kv := range pairs {
-		tx.AddGetRequestArgument(kv.Key, kv.Value)
-	}
-	if truncated {
+	if urlutil.WalkQuery(uri, '&', tx.WAF.ArgumentLimit, tx.AddGetRequestArgument) {
 		tx.variables.argumentsLimitReached.Set("1")
 	}
 }
@@ -1166,7 +1208,11 @@ func (tx *Transaction) ProcessURI(uri string, method string, httpVersion string)
 	tx.variables.requestURIRaw.Set(uri)
 
 	// TODO modsecurity uses HTTP/${VERSION} instead of just version, let's check it out
-	tx.variables.requestLine.Set(fmt.Sprintf("%s %s %s", method, uri, httpVersion))
+	if tx.matchText.Batching() {
+		tx.variables.requestLine.Set(tx.matchText.Join(method, " ", uri, " ", httpVersion))
+	} else {
+		tx.variables.requestLine.Set(method + " " + uri + " " + httpVersion)
+	}
 
 	var err error
 
@@ -1193,10 +1239,14 @@ func (tx *Transaction) ProcessURI(uri string, method string, httpVersion string)
 	path := ""
 	query := ""
 	var parsedURL *url.URL
-	if !authorityForm {
+	simple := len(uri) > 0 && uri[0] == '/' && strings.IndexByte(uri, '%') < 0 && !hasURIControl(uri)
+	if !authorityForm && !simple {
 		parsedURL, err = url.ParseRequestURI(uri)
 	}
 	switch {
+	case simple:
+		path, query, _ = strings.Cut(uri, "?")
+		tx.ExtractGetArguments(query)
 	case authorityForm:
 		// "host:port" has no path or query; flag it when Go's net/http would reject it
 		// or it names no host ("", ":", "@").
@@ -1244,6 +1294,16 @@ func (tx *Transaction) ProcessURI(uri string, method string, httpVersion string)
 	tx.variables.pathInfo.Set(path)
 
 	tx.variables.queryString.Set(query)
+}
+
+func hasURIControl(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] == 0x7f {
+			return true
+		}
+	}
+
+	return false
 }
 
 // SetServerName allows to set server name details.
@@ -1552,10 +1612,9 @@ func (tx *Transaction) ProcessRequestBody() (*types.Interruption, error) {
 	// The request line and "\n\n", header lines ("name: value\n"), the "\n"
 	// before the body and the buffered body, as setFullRequest builds them.
 	fullRequestLength := int64(len(tx.variables.requestLine.Get())+len("\n\n")+len("\n")) + tx.requestBodyBuffer.length
-	for _, h := range tx.variables.requestHeaders.FindAll() {
-		fullRequestLength += int64(len(h.Key()) + len(": ") + len(h.Value()) + len("\n"))
-	}
-	tx.variables.fullRequestLength.Set(strconv.FormatInt(fullRequestLength, 10))
+	headers := tx.variables.requestHeaders
+	fullRequestLength += int64(headers.TotalSize()) + int64(headers.TotalValues())*3
+	tx.variables.fullRequestLength.Set(tx.matchText.Decimal(fullRequestLength))
 
 	// we won't process empty request bodies or disabled RequestBodyAccess
 	if !tx.RequestBodyAccess || tx.requestBodyBuffer.length == 0 {
@@ -1563,16 +1622,8 @@ func (tx *Transaction) ProcessRequestBody() (*types.Interruption, error) {
 		return tx.interruption, nil
 	}
 	// REQUEST_BODY_LENGTH is the buffered size for every body format, set before any processor runs.
-	tx.variables.requestBodyLength.Set(strconv.FormatInt(tx.requestBodyBuffer.length, 10))
-	mimeType := ""
-	if m := tx.variables.requestHeaders.Get("content-type"); len(m) > 0 {
-		mimeType = m[0]
-	}
-
-	reader, err := tx.requestBodyBuffer.Reader()
-	if err != nil {
-		return nil, err
-	}
+	tx.variables.requestBodyLength.Set(tx.matchText.Decimal(tx.requestBodyBuffer.length))
+	mimeType, _ := headers.GetFirst("content-type")
 
 	rbp := tx.variables.reqbodyProcessor.Get()
 
@@ -1589,7 +1640,11 @@ func (tx *Transaction) ProcessRequestBody() (*types.Interruption, error) {
 		}
 		tx.variables.reqbodyProcessor.Set(rbp)
 	}
-	rbp = strings.ToLower(rbp)
+	if rbp == "URLENCODED" {
+		rbp = "urlencoded"
+	} else {
+		rbp = strings.ToLower(rbp)
+	}
 	if rbp == "" {
 		// so there is no bodyprocessor, we don't want to generate an error
 		tx.WAF.Rules.Eval(types.PhaseRequestBody, tx)
@@ -1612,13 +1667,21 @@ func (tx *Transaction) ProcessRequestBody() (*types.Interruption, error) {
 	// recorded earlier, and is put back afterwards; no rule runs in between.
 	limitReachedBefore := tx.variables.argumentsLimitReached.Get()
 	tx.variables.argumentsLimitReached.Set("0")
-	err = bodyprocessor.ProcessRequest(reader, tx.Variables(), plugintypes.BodyProcessorOptions{
+	options := plugintypes.BodyProcessorOptions{
 		Mime:                      mimeType,
 		StoragePath:               tx.WAF.UploadDir,
 		RequestBodyRecursionLimit: tx.WAF.RequestBodyJsonDepthLimit,
 		ArgumentLimit:             tx.WAF.ArgumentLimit,
 		UploadFileLimit:           tx.WAF.UploadFileLimit,
-	})
+	}
+	buf := tx.requestBodyBuffer
+	if buf.writer != nil || !bodyprocessors.ProcessBuffered(bodyprocessor, buf.buffer.Bytes(), tx.Variables(), options, tx.textBlocks()) {
+		var reader io.Reader
+		reader, err = buf.Reader()
+		if err == nil {
+			err = bodyprocessor.ProcessRequest(reader, tx.Variables(), options)
+		}
+	}
 	if tx.variables.argumentsLimitReached.Get() == "1" {
 		// A dropped body argument is also a request body error.
 		tx.variables.recordRequestBodyError(argumentsLimitExceededMsg)
@@ -1646,7 +1709,7 @@ func (tx *Transaction) ProcessResponseHeaders(code int, proto string) *types.Int
 	if tx.IsRuleEngineOff() {
 		// No rules run, but the audit log still decides on the response status
 		// (SecAuditLogRelevantStatus), so record it.
-		tx.variables.responseStatus.Set(strconv.Itoa(code))
+		tx.variables.responseStatus.Set(tx.matchText.Decimal(int64(code)))
 		tx.variables.responseProtocol.Set(proto)
 		return nil
 	}
@@ -1662,7 +1725,7 @@ func (tx *Transaction) ProcessResponseHeaders(code int, proto string) *types.Int
 		return tx.interruption
 	}
 
-	c := strconv.Itoa(code)
+	c := tx.matchText.Decimal(int64(code))
 	tx.variables.responseStatus.Set(c)
 	tx.variables.responseProtocol.Set(proto)
 
@@ -1860,20 +1923,13 @@ func (tx *Transaction) ProcessResponseBody() (*types.Interruption, error) {
 		return tx.interruption, nil
 	}
 
-	reader, err := tx.responseBodyBuffer.Reader()
-	if err != nil {
-		return tx.interruption, err
-	}
-
 	// RESPONSE_BODY and its length are set whether or not a processor is selected;
 	// a processor only adds its own collections.
-	buf := new(strings.Builder)
-	length, err := io.Copy(buf, reader)
+	body, err := tx.WAF.bodyText(tx.responseBodyBuffer, math.MaxInt64, "")
 	if err != nil {
 		return tx.interruption, err
 	}
-	body := buf.String()
-	tx.variables.responseContentLength.Set(strconv.FormatInt(length, 10))
+	tx.variables.responseContentLength.Set(tx.matchText.Decimal(int64(len(body))))
 	tx.variables.responseBody.Set(body)
 
 	if bp := tx.variables.resBodyProcessor.Get(); bp != "" {
@@ -1941,8 +1997,14 @@ func (tx *Transaction) ProcessLogging() {
 	tx.debugLogger.Debug().
 		Msg("Transaction marked for audit logging")
 
-	// We don't log if there is an empty audit logger
-	if err := tx.WAF.AuditLogWriter().Write(tx.AuditLog()); err != nil {
+	writer := tx.WAF.AuditLogWriter()
+	// Keep the diagnostics from parsing malformed sizes and lengths.
+	if auditlog.Discards(writer) && tx.variables.files.Len() == 0 {
+		if _, err := strconv.ParseInt(tx.variables.fullRequestLength.Get(), 10, 32); err == nil {
+			return
+		}
+	}
+	if err := writer.Write(tx.AuditLog()); err != nil {
 		tx.debugLogger.Error().
 			Err(err).
 			Msg("Failed to write audit log")
@@ -2044,7 +2106,7 @@ func (tx *Transaction) AuditLog() *auditlog.Log {
 	requestLength, err := strconv.ParseInt(tx.variables.fullRequestLength.Get(), 10, 32)
 	if err != nil {
 		requestLength = 0
-		tx.DebugLogger().Error().
+		tx.debugLogger.Error().
 			Str("transaction", "AuditLog").
 			Str("value", tx.variables.fullRequestLength.Get()).
 			Err(err).
@@ -2089,18 +2151,13 @@ func (tx *Transaction) AuditLog() *auditlog.Log {
 			includeBodyArgs = true
 		case types.AuditLogPartRequestBody:
 			includeBodyArgs = true
-			reader, err := tx.requestBodyBuffer.Reader()
+			buf := tx.requestBodyBuffer
+			body, err := tx.WAF.bodyText(buf, buf.options.MemoryLimit, tx.variables.requestBody.Get())
 			if err == nil {
-				// A body kept in memory is at most MemoryLimit bytes, so only a spooled body is cut.
-				limit := tx.requestBodyBuffer.options.MemoryLimit
-				content, err := io.ReadAll(io.LimitReader(reader, limit))
-				if err == nil {
-					body := string(content)
-					if omitted := tx.requestBodyBuffer.Size() - int64(len(content)); omitted > 0 {
-						body += "... (" + strconv.FormatInt(omitted, 10) + " bytes omitted)"
-					}
-					al.Transaction_.Request_.Body_ = body
+				if omitted := buf.Size() - int64(len(body)); omitted > 0 {
+					body += "... (" + strconv.FormatInt(omitted, 10) + " bytes omitted)"
 				}
+				al.Transaction_.Request_.Body_ = body
 			}
 
 			// Note: Part I is a replacement for Part C that logs a fake
@@ -2197,11 +2254,16 @@ func (tx *Transaction) AuditLog() *auditlog.Log {
 
 	// Snapshot each collection once. The audit record can outlive Close.
 	v := &tx.variables
-	if includeBodyArgs {
-		al.Transaction_.Request_.Args_ = collections.NewConcatKeyed(variables.Args, v.argsGet.Copy(), v.argsPost.Copy(), v.argsPath.Copy())
-	} else {
-		al.Transaction_.Request_.Args_ = collections.NewConcatKeyed(variables.Args, v.argsGet.Copy(), v.argsPath.Copy())
+	var args [3]collection.Keyed
+	n := 0
+	for _, src := range []*collections.NamedCollection{v.argsGet, v.argsPost, v.argsPath} {
+		if src.Len() == 0 || (src == v.argsPost && !includeBodyArgs) {
+			continue
+		}
+		args[n] = src.Map.Copy()
+		n++
 	}
+	al.Transaction_.Request_.Args_ = collections.NewConcatKeyed(variables.Args, args[:n]...)
 	return al
 }
 
@@ -2232,7 +2294,7 @@ func (tx *Transaction) auditLogCollectFiles() []plugintypes.AuditLogTransactionR
 			raw := sizes[i].Value()
 			parsed, err := strconv.ParseInt(raw, 10, 64)
 			if err != nil {
-				tx.DebugLogger().Debug().
+				tx.debugLogger.Debug().
 					Str("file", file).
 					Str("raw_size", raw).
 					Err(err).
@@ -2273,9 +2335,13 @@ func (tx *Transaction) Close() error {
 		tx.detectionOnlyInterruption = nil
 		tx.Logdata = ""
 		tx.SkipAfter = ""
-		tx.ruleRemoveByID = nil
+		if len(tx.ruleRemoveByID) > 128 {
+			tx.ruleRemoveByID = nil
+		} else {
+			clear(tx.ruleRemoveByID)
+		}
 		tx.ruleRemoveByIDRanges = nil
-		tx.matchText.Reset()
+		tx.matchText.ResetForReuse()
 		tx.matchSlots, tx.ruleSlots = nil, nil
 		clear(tx.foldedKeys[:])
 		tx.nextFolded = 0
@@ -2465,7 +2531,8 @@ func (tx *Transaction) setTimeVariablesAt(timestamp time.Time) {
 	v.timeWday.Set(c.weekday)
 }
 
-// TransactionVariables has pointers to all the variables of the transaction
+// TransactionVariables owns the transaction collections. Initialize it in place
+// because collection views refer to its fields.
 type TransactionVariables struct {
 	matchNames           collections.MatchNameCache
 	argsGetNames         collection.Keyed
@@ -2482,98 +2549,102 @@ type TransactionVariables struct {
 	argsNames                    *collections.ConcatKeyed
 	argsPath                     *collections.NamedCollection
 	argsPost                     *collections.NamedCollection
-	duration                     *collections.Single
-	env                          *collections.Map
-	files                        *collections.Map
-	filesCombinedSize            *collections.Single
-	filesNames                   *collections.Map
-	filesSizes                   *collections.Map
-	filesTmpContent              *collections.Map
-	filesTmpNames                *collections.Map
-	fullRequestLength            *collections.Single
-	geo                          *collections.Map
-	highestSeverity              *collections.Single
-	inboundDataError             *collections.Single
-	matchedVar                   *collections.Single
-	matchedVarName               *collections.Single
+	duration                     collections.Single
+	env                          collections.Map
+	files                        collections.Map
+	filesCombinedSize            collections.Single
+	filesNames                   collections.Map
+	filesSizes                   collections.Map
+	filesTmpContent              collections.Map
+	filesTmpNames                collections.Map
+	fullRequestLength            collections.Single
+	geo                          collections.Map
+	highestSeverity              collections.Single
+	inboundDataError             collections.Single
+	matchedVar                   collections.Single
+	matchedVarName               collections.Single
 	matchedVars                  *collections.NamedCollection
-	multipartDataAfter           *collections.Single
-	multipartFilename            *collections.Map
-	multipartFilenameCharset     *collections.Map
-	multipartFilenameLanguage    *collections.Map
-	multipartName                *collections.Map
-	multipartPartHeaders         *collections.Map
-	multipartStrictError         *collections.Single
-	multipartDuplicatePartHeader *collections.Single
-	multipartInvalidQuoting      *collections.Single
-	multipartFileLimitExceeded   *collections.Single
-	outboundDataError            *collections.Single
-	queryString                  *collections.Single
-	remoteAddr                   *collections.Single
-	remoteHost                   *collections.Single
-	remotePort                   *collections.Single
-	reqbodyError                 *collections.Single
-	reqbodyErrorMsg              *collections.Single
-	reqbodyProcessor             *collections.Single
-	reqbodyProcessorError        *collections.Single
-	reqbodyProcessorErrorMsg     *collections.Single
-	requestBasename              *collections.Single
-	requestBody                  *collections.Single
-	requestBodyLength            *collections.Single
+	multipartDataAfter           collections.Single
+	multipartFilename            collections.Map
+	multipartFilenameCharset     collections.Map
+	multipartFilenameLanguage    collections.Map
+	multipartName                collections.Map
+	multipartPartHeaders         collections.Map
+	multipartStrictError         collections.Single
+	multipartDuplicatePartHeader collections.Single
+	multipartInvalidQuoting      collections.Single
+	multipartFileLimitExceeded   collections.Single
+	outboundDataError            collections.Single
+	queryString                  collections.Single
+	remoteAddr                   collections.Single
+	remoteHost                   collections.Single
+	remotePort                   collections.Single
+	reqbodyError                 collections.Single
+	reqbodyErrorMsg              collections.Single
+	reqbodyProcessor             collections.Single
+	reqbodyProcessorError        collections.Single
+	reqbodyProcessorErrorMsg     collections.Single
+	requestBasename              collections.Single
+	requestBody                  collections.Single
+	requestBodyLength            collections.Single
 	requestCookies               *collections.NamedCollection
-	requestFilename              *collections.Single
-	pathInfo                     *collections.Single
-	authType                     *collections.Single
-	fullRequest                  *collections.Single
+	requestFilename              collections.Single
+	pathInfo                     collections.Single
+	authType                     collections.Single
+	fullRequest                  collections.Single
 	requestHeaders               *collections.NamedCollection
-	requestHeadersJoined         *collections.Map
-	requestLine                  *collections.Single
-	requestMethod                *collections.Single
-	requestProtocol              *collections.Single
-	requestURI                   *collections.Single
-	requestURIRaw                *collections.Single
-	requestXML                   *collections.Map
-	responseBody                 *collections.Single
-	responseContentLength        *collections.Single
-	responseContentType          *collections.Single
+	requestHeadersJoined         collections.Map
+	requestLine                  collections.Single
+	requestMethod                collections.Single
+	requestProtocol              collections.Single
+	requestURI                   collections.Single
+	requestURIRaw                collections.Single
+	requestXML                   collections.Map
+	responseBody                 collections.Single
+	responseContentLength        collections.Single
+	responseContentType          collections.Single
 	responseHeaders              *collections.NamedCollection
-	responseProtocol             *collections.Single
-	responseStatus               *collections.Single
-	responseXML                  *collections.Map
-	responseArgs                 *collections.Map
-	resBodyProcessor             *collections.Single
-	rule                         *collections.Map
-	serverAddr                   *collections.Single
-	serverName                   *collections.Single
-	serverPort                   *collections.Single
-	statusLine                   *collections.Single
-	tx                           *collections.Map
-	uniqueID                     *collections.Single
-	urlencodedError              *collections.Single
-	uriParseError                *collections.Single
-	argumentsLimitReached        *collections.Single
+	responseProtocol             collections.Single
+	responseStatus               collections.Single
+	responseXML                  collections.Map
+	responseArgs                 collections.Map
+	resBodyProcessor             collections.Single
+	rule                         collections.Map
+	serverAddr                   collections.Single
+	serverName                   collections.Single
+	serverPort                   collections.Single
+	statusLine                   collections.Single
+	tx                           collections.Map
+	uniqueID                     collections.Single
+	urlencodedError              collections.Single
+	uriParseError                collections.Single
+	argumentsLimitReached        collections.Single
 	xml                          *collections.ConcatKeyed
-	resBodyError                 *collections.Single
-	resBodyErrorMsg              *collections.Single
-	resBodyProcessorError        *collections.Single
-	resBodyProcessorErrorMsg     *collections.Single
-	time                         *collections.Single
-	timeDay                      *collections.Single
-	timeEpoch                    *collections.Single
-	timeHour                     *collections.Single
-	timeMin                      *collections.Single
-	timeMon                      *collections.Single
-	timeSec                      *collections.Single
-	timeWday                     *collections.Single
-	timeYear                     *collections.Single
+	resBodyError                 collections.Single
+	resBodyErrorMsg              collections.Single
+	resBodyProcessorError        collections.Single
+	resBodyProcessorErrorMsg     collections.Single
+	time                         collections.Single
+	timeDay                      collections.Single
+	timeEpoch                    collections.Single
+	timeHour                     collections.Single
+	timeMin                      collections.Single
+	timeMon                      collections.Single
+	timeSec                      collections.Single
+	timeWday                     collections.Single
+	timeYear                     collections.Single
 	clock                        timeSnapshot
-	// transformationCacheBytes counts what the phase's transformation cache holds.
-	transformationCacheBytes int
-	transformText            stringsutil.TextBlocks
+	transformText                stringsutil.TextBlocks
+	phaseCache                   transformations.PhaseCache
 }
 
 func NewTransactionVariables() *TransactionVariables {
 	v := &TransactionVariables{}
+	v.init()
+	return v
+}
+
+func (v *TransactionVariables) init() {
 	v.urlencodedError = collections.NewSingle(variables.UrlencodedError)
 	v.uriParseError = collections.NewSingle(variables.URIParseError)
 	v.argumentsLimitReached = collections.NewSingle(variables.ArgumentsLimitReached)
@@ -2611,7 +2682,7 @@ func NewTransactionVariables() *TransactionVariables {
 	v.responseContentLength = collections.NewSingle(variables.ResponseContentLength)
 	v.responseProtocol = collections.NewSingle(variables.ResponseProtocol)
 	v.responseStatus = collections.NewSingle(variables.ResponseStatus)
-	v.responseArgs = collections.NewMap(variables.ResponseArgs)
+	v.responseArgs = *collections.NewMap(variables.ResponseArgs)
 	v.serverAddr = collections.NewSingle(variables.ServerAddr)
 	v.serverName = collections.NewSingle(variables.ServerName)
 	v.serverPort = collections.NewSingle(variables.ServerPort)
@@ -2623,32 +2694,32 @@ func NewTransactionVariables() *TransactionVariables {
 	v.resBodyProcessorError = collections.NewSingle(variables.ResBodyProcessorError)
 	v.resBodyProcessorErrorMsg = collections.NewSingle(variables.ResBodyProcessorErrorMsg)
 
-	v.filesSizes = collections.NewMap(variables.FilesSizes)
-	v.filesTmpContent = collections.NewMap(variables.FilesTmpContent)
-	v.multipartFilename = collections.NewMap(variables.MultipartFilename)
-	v.multipartFilenameCharset = collections.NewMap(variables.MultipartFilenameCharset)
-	v.multipartFilenameLanguage = collections.NewMap(variables.MultipartFilenameLanguage)
-	v.multipartName = collections.NewMap(variables.MultipartName)
+	v.filesSizes = *collections.NewMap(variables.FilesSizes)
+	v.filesTmpContent = *collections.NewMap(variables.FilesTmpContent)
+	v.multipartFilename = *collections.NewMap(variables.MultipartFilename)
+	v.multipartFilenameCharset = *collections.NewMap(variables.MultipartFilenameCharset)
+	v.multipartFilenameLanguage = *collections.NewMap(variables.MultipartFilenameLanguage)
+	v.multipartName = *collections.NewMap(variables.MultipartName)
 	v.matchedVars = collections.NewNamedCollection(variables.MatchedVars)
 	v.matchedVarsNames = v.matchedVars.Names(variables.MatchedVarsNames)
 	v.requestCookies = collections.NewNamedCollection(variables.RequestCookies)
 	v.requestCookiesNames = v.requestCookies.Names(variables.RequestCookiesNames)
 	v.requestHeaders = collections.NewNamedCollection(variables.RequestHeaders)
 	v.requestHeadersNames = v.requestHeaders.Names(variables.RequestHeadersNames)
-	v.requestHeadersJoined = collections.NewMap(variables.RequestHeaders)
+	v.requestHeadersJoined = *collections.NewMap(variables.RequestHeaders)
 	v.responseHeaders = collections.NewNamedCollection(variables.ResponseHeaders)
 	v.responseHeadersNames = v.responseHeaders.Names(variables.ResponseHeadersNames)
 	v.resBodyProcessor = collections.NewSingle(variables.ResBodyProcessor)
-	v.geo = collections.NewMap(variables.Geo)
-	v.tx = collections.NewMap(variables.TX)
-	v.rule = collections.NewMap(variables.Rule)
-	v.env = collections.NewMap(variables.Env)
-	v.files = collections.NewMap(variables.Files)
-	v.filesNames = collections.NewMap(variables.FilesNames)
-	v.filesTmpNames = collections.NewMap(variables.FilesTmpNames)
-	v.responseXML = collections.NewMap(variables.ResponseXML)
-	v.requestXML = collections.NewMap(variables.RequestXML)
-	v.multipartPartHeaders = collections.NewMap(variables.MultipartPartHeaders)
+	v.geo = *collections.NewMap(variables.Geo)
+	v.tx = *collections.NewMap(variables.TX)
+	v.rule = *collections.NewMap(variables.Rule)
+	v.env = *collections.NewMap(variables.Env)
+	v.files = *collections.NewMap(variables.Files)
+	v.filesNames = *collections.NewMap(variables.FilesNames)
+	v.filesTmpNames = *collections.NewMap(variables.FilesTmpNames)
+	v.responseXML = *collections.NewMap(variables.ResponseXML)
+	v.requestXML = *collections.NewMap(variables.RequestXML)
+	v.multipartPartHeaders = *collections.NewMap(variables.MultipartPartHeaders)
 	v.multipartStrictError = collections.NewSingle(variables.MultipartStrictError)
 	v.multipartDuplicatePartHeader = collections.NewSingle(variables.MultipartDuplicatePartHeader)
 	v.multipartInvalidQuoting = collections.NewSingle(variables.MultipartInvalidQuoting)
@@ -2664,7 +2735,7 @@ func NewTransactionVariables() *TransactionVariables {
 	v.timeYear = collections.NewSingle(variables.TimeYear)
 
 	// XML is a view over RequestXML that reports matches as XML, not REQUEST_XML.
-	v.xml = collections.NewConcatKeyed(variables.XML, v.requestXML)
+	v.xml = collections.NewConcatKeyed(variables.XML, &v.requestXML)
 
 	if shouldUseCaseSensitiveNamedCollection {
 		v.argsGet = collections.NewCaseSensitiveNamedCollection(variables.ArgsGet)
@@ -2692,27 +2763,26 @@ func NewTransactionVariables() *TransactionVariables {
 		// Only used in a concatenating collection so variable name doesn't matter.
 		v.argsPath.Names(variables.Unknown),
 	)
-	return v
 }
 
 func (v *TransactionVariables) UrlencodedError() collection.Single {
-	return v.urlencodedError
+	return &v.urlencodedError
 }
 
 func (v *TransactionVariables) URIParseError() collection.Single {
-	return v.uriParseError
+	return &v.uriParseError
 }
 
 func (v *TransactionVariables) ArgumentsLimitReached() collection.Single {
-	return v.argumentsLimitReached
+	return &v.argumentsLimitReached
 }
 
 func (v *TransactionVariables) ResponseContentType() collection.Single {
-	return v.responseContentType
+	return &v.responseContentType
 }
 
 func (v *TransactionVariables) UniqueID() collection.Single {
-	return v.uniqueID
+	return &v.uniqueID
 }
 
 func (v *TransactionVariables) ArgsCombinedSize() collection.Collection {
@@ -2720,159 +2790,159 @@ func (v *TransactionVariables) ArgsCombinedSize() collection.Collection {
 }
 
 func (v *TransactionVariables) FilesCombinedSize() collection.Single {
-	return v.filesCombinedSize
+	return &v.filesCombinedSize
 }
 
 func (v *TransactionVariables) FullRequestLength() collection.Single {
-	return v.fullRequestLength
+	return &v.fullRequestLength
 }
 
 func (v *TransactionVariables) InboundDataError() collection.Single {
-	return v.inboundDataError
+	return &v.inboundDataError
 }
 
 func (v *TransactionVariables) MatchedVar() collection.Single {
-	return v.matchedVar
+	return &v.matchedVar
 }
 
 func (v *TransactionVariables) MatchedVarName() collection.Single {
-	return v.matchedVarName
+	return &v.matchedVarName
 }
 
 func (v *TransactionVariables) MultipartDataAfter() collection.Single {
-	return v.multipartDataAfter
+	return &v.multipartDataAfter
 }
 
 func (v *TransactionVariables) MultipartPartHeaders() collection.Map {
-	return v.multipartPartHeaders
+	return &v.multipartPartHeaders
 }
 
 func (v *TransactionVariables) OutboundDataError() collection.Single {
-	return v.outboundDataError
+	return &v.outboundDataError
 }
 
 func (v *TransactionVariables) QueryString() collection.Single {
-	return v.queryString
+	return &v.queryString
 }
 
 func (v *TransactionVariables) RemoteAddr() collection.Single {
-	return v.remoteAddr
+	return &v.remoteAddr
 }
 
 func (v *TransactionVariables) RemoteHost() collection.Single {
-	return v.remoteHost
+	return &v.remoteHost
 }
 
 func (v *TransactionVariables) RemotePort() collection.Single {
-	return v.remotePort
+	return &v.remotePort
 }
 
 func (v *TransactionVariables) RequestBodyError() collection.Single {
-	return v.reqbodyError
+	return &v.reqbodyError
 }
 
 func (v *TransactionVariables) RequestBodyErrorMsg() collection.Single {
-	return v.reqbodyErrorMsg
+	return &v.reqbodyErrorMsg
 }
 
 func (v *TransactionVariables) RequestBodyProcessorError() collection.Single {
-	return v.reqbodyProcessorError
+	return &v.reqbodyProcessorError
 }
 
 func (v *TransactionVariables) RequestBodyProcessorErrorMsg() collection.Single {
-	return v.reqbodyProcessorErrorMsg
+	return &v.reqbodyProcessorErrorMsg
 }
 
 func (v *TransactionVariables) RequestBodyProcessor() collection.Single {
-	return v.reqbodyProcessor
+	return &v.reqbodyProcessor
 }
 
 func (v *TransactionVariables) RequestBasename() collection.Single {
-	return v.requestBasename
+	return &v.requestBasename
 }
 
 func (v *TransactionVariables) RequestBody() collection.Single {
-	return v.requestBody
+	return &v.requestBody
 }
 
 func (v *TransactionVariables) RequestBodyLength() collection.Single {
-	return v.requestBodyLength
+	return &v.requestBodyLength
 }
 
 func (v *TransactionVariables) RequestFilename() collection.Single {
-	return v.requestFilename
+	return &v.requestFilename
 }
 
 func (v *TransactionVariables) RequestLine() collection.Single {
-	return v.requestLine
+	return &v.requestLine
 }
 
 func (v *TransactionVariables) RequestMethod() collection.Single {
-	return v.requestMethod
+	return &v.requestMethod
 }
 
 func (v *TransactionVariables) RequestProtocol() collection.Single {
-	return v.requestProtocol
+	return &v.requestProtocol
 }
 
 func (v *TransactionVariables) RequestURI() collection.Single {
-	return v.requestURI
+	return &v.requestURI
 }
 
 func (v *TransactionVariables) RequestURIRaw() collection.Single {
-	return v.requestURIRaw
+	return &v.requestURIRaw
 }
 
 func (v *TransactionVariables) ResponseBody() collection.Single {
-	return v.responseBody
+	return &v.responseBody
 }
 
 func (v *TransactionVariables) ResponseContentLength() collection.Single {
-	return v.responseContentLength
+	return &v.responseContentLength
 }
 
 func (v *TransactionVariables) ResponseProtocol() collection.Single {
-	return v.responseProtocol
+	return &v.responseProtocol
 }
 
 func (v *TransactionVariables) ResponseStatus() collection.Single {
-	return v.responseStatus
+	return &v.responseStatus
 }
 
 func (v *TransactionVariables) ServerAddr() collection.Single {
-	return v.serverAddr
+	return &v.serverAddr
 }
 
 func (v *TransactionVariables) ServerName() collection.Single {
-	return v.serverName
+	return &v.serverName
 }
 
 func (v *TransactionVariables) ServerPort() collection.Single {
-	return v.serverPort
+	return &v.serverPort
 }
 
 func (v *TransactionVariables) HighestSeverity() collection.Single {
-	return v.highestSeverity
+	return &v.highestSeverity
 }
 
 func (v *TransactionVariables) StatusLine() collection.Single {
-	return v.statusLine
+	return &v.statusLine
 }
 
 func (v *TransactionVariables) Env() collection.Map {
-	return v.env
+	return &v.env
 }
 
 func (v *TransactionVariables) TX() collection.Map {
-	return v.tx
+	return &v.tx
 }
 
 func (v *TransactionVariables) Rule() collection.Map {
-	return v.rule
+	return &v.rule
 }
 
 func (v *TransactionVariables) Duration() collection.Single {
-	return v.duration
+	return &v.duration
 }
 
 func (v *TransactionVariables) Args() collection.Keyed {
@@ -2892,15 +2962,15 @@ func (v *TransactionVariables) ArgsPath() collection.Map {
 }
 
 func (v *TransactionVariables) FilesTmpNames() collection.Map {
-	return v.filesTmpNames
+	return &v.filesTmpNames
 }
 
 func (v *TransactionVariables) Geo() collection.Map {
-	return v.geo
+	return &v.geo
 }
 
 func (v *TransactionVariables) Files() collection.Map {
-	return v.files
+	return &v.files
 }
 
 func (v *TransactionVariables) RequestCookies() collection.Map {
@@ -2916,7 +2986,7 @@ func (v *TransactionVariables) ResponseHeaders() collection.Map {
 }
 
 func (v *TransactionVariables) MultipartName() collection.Map {
-	return v.multipartName
+	return &v.multipartName
 }
 
 func (v *TransactionVariables) MatchedVarsNames() collection.Keyed {
@@ -2924,15 +2994,15 @@ func (v *TransactionVariables) MatchedVarsNames() collection.Keyed {
 }
 
 func (v *TransactionVariables) MultipartFilenameCharset() collection.Map {
-	return v.multipartFilenameCharset
+	return &v.multipartFilenameCharset
 }
 
 func (v *TransactionVariables) MultipartFilenameLanguage() collection.Map {
-	return v.multipartFilenameLanguage
+	return &v.multipartFilenameLanguage
 }
 
 func (v *TransactionVariables) MultipartFilename() collection.Map {
-	return v.multipartFilename
+	return &v.multipartFilename
 }
 
 func (v *TransactionVariables) MatchedVars() collection.Map {
@@ -2940,15 +3010,15 @@ func (v *TransactionVariables) MatchedVars() collection.Map {
 }
 
 func (v *TransactionVariables) FilesSizes() collection.Map {
-	return v.filesSizes
+	return &v.filesSizes
 }
 
 func (v *TransactionVariables) FilesNames() collection.Map {
-	return v.filesNames
+	return &v.filesNames
 }
 
 func (v *TransactionVariables) FilesTmpContent() collection.Map {
-	return v.filesTmpContent
+	return &v.filesTmpContent
 }
 
 func (v *TransactionVariables) ResponseHeadersNames() collection.Keyed {
@@ -2956,7 +3026,7 @@ func (v *TransactionVariables) ResponseHeadersNames() collection.Keyed {
 }
 
 func (v *TransactionVariables) ResponseArgs() collection.Map {
-	return v.responseArgs
+	return &v.responseArgs
 }
 
 func (v *TransactionVariables) RequestHeadersNames() collection.Keyed {
@@ -2969,19 +3039,19 @@ func (v *TransactionVariables) RequestCookiesNames() collection.Keyed {
 
 func (v *TransactionVariables) XML() collection.Map {
 	// The writable map holding the data; v.xml is the read-only view.
-	return v.requestXML
+	return &v.requestXML
 }
 
 func (v *TransactionVariables) RequestXML() collection.Map {
-	return v.requestXML
+	return &v.requestXML
 }
 
 func (v *TransactionVariables) ResponseXML() collection.Map {
-	return v.responseXML
+	return &v.responseXML
 }
 
 func (v *TransactionVariables) ResponseBodyProcessor() collection.Single {
-	return v.resBodyProcessor
+	return &v.resBodyProcessor
 }
 
 func (v *TransactionVariables) ArgsNames() collection.Keyed {
@@ -2997,35 +3067,35 @@ func (v *TransactionVariables) ArgsPostNames() collection.Keyed {
 }
 
 func (v *TransactionVariables) ResBodyError() collection.Single {
-	return v.resBodyError
+	return &v.resBodyError
 }
 
 func (v *TransactionVariables) ResBodyErrorMsg() collection.Single {
-	return v.resBodyErrorMsg
+	return &v.resBodyErrorMsg
 }
 
 func (v *TransactionVariables) ResBodyProcessorError() collection.Single {
-	return v.resBodyProcessorError
+	return &v.resBodyProcessorError
 }
 
 func (v *TransactionVariables) ResBodyProcessorErrorMsg() collection.Single {
-	return v.resBodyProcessorErrorMsg
+	return &v.resBodyProcessorErrorMsg
 }
 
 func (v *TransactionVariables) MultipartStrictError() collection.Single {
-	return v.multipartStrictError
+	return &v.multipartStrictError
 }
 
 func (v *TransactionVariables) MultipartDuplicatePartHeader() collection.Single {
-	return v.multipartDuplicatePartHeader
+	return &v.multipartDuplicatePartHeader
 }
 
 func (v *TransactionVariables) MultipartInvalidQuoting() collection.Single {
-	return v.multipartInvalidQuoting
+	return &v.multipartInvalidQuoting
 }
 
 func (v *TransactionVariables) MultipartFileLimitExceeded() collection.Single {
-	return v.multipartFileLimitExceeded
+	return &v.multipartFileLimitExceeded
 }
 
 // All iterates over the variables. We return both variable and its collection, i.e. key/value, to follow
@@ -3057,46 +3127,46 @@ func (v *TransactionVariables) All(f func(v variables.RuleVariable, col collecti
 	if !f(variables.ArgsPostNames, v.argsPostNames) {
 		return
 	}
-	if !f(variables.Duration, v.duration) {
+	if !f(variables.Duration, &v.duration) {
 		return
 	}
-	if !f(variables.Env, v.env) {
+	if !f(variables.Env, &v.env) {
 		return
 	}
-	if !f(variables.Files, v.files) {
+	if !f(variables.Files, &v.files) {
 		return
 	}
-	if !f(variables.FilesCombinedSize, v.filesCombinedSize) {
+	if !f(variables.FilesCombinedSize, &v.filesCombinedSize) {
 		return
 	}
-	if !f(variables.FilesNames, v.filesNames) {
+	if !f(variables.FilesNames, &v.filesNames) {
 		return
 	}
-	if !f(variables.FilesSizes, v.filesSizes) {
+	if !f(variables.FilesSizes, &v.filesSizes) {
 		return
 	}
-	if !f(variables.FilesTmpContent, v.filesTmpContent) {
+	if !f(variables.FilesTmpContent, &v.filesTmpContent) {
 		return
 	}
-	if !f(variables.FilesTmpNames, v.filesTmpNames) {
+	if !f(variables.FilesTmpNames, &v.filesTmpNames) {
 		return
 	}
-	if !f(variables.FullRequestLength, v.fullRequestLength) {
+	if !f(variables.FullRequestLength, &v.fullRequestLength) {
 		return
 	}
-	if !f(variables.Geo, v.geo) {
+	if !f(variables.Geo, &v.geo) {
 		return
 	}
-	if !f(variables.HighestSeverity, v.highestSeverity) {
+	if !f(variables.HighestSeverity, &v.highestSeverity) {
 		return
 	}
-	if !f(variables.InboundDataError, v.inboundDataError) {
+	if !f(variables.InboundDataError, &v.inboundDataError) {
 		return
 	}
-	if !f(variables.MatchedVar, v.matchedVar) {
+	if !f(variables.MatchedVar, &v.matchedVar) {
 		return
 	}
-	if !f(variables.MatchedVarName, v.matchedVarName) {
+	if !f(variables.MatchedVarName, &v.matchedVarName) {
 		return
 	}
 	if !f(variables.MatchedVars, v.matchedVars) {
@@ -3105,73 +3175,73 @@ func (v *TransactionVariables) All(f func(v variables.RuleVariable, col collecti
 	if !f(variables.MatchedVarsNames, v.matchedVarsNames) {
 		return
 	}
-	if !f(variables.MultipartDataAfter, v.multipartDataAfter) {
+	if !f(variables.MultipartDataAfter, &v.multipartDataAfter) {
 		return
 	}
-	if !f(variables.MultipartFilename, v.multipartFilename) {
+	if !f(variables.MultipartFilename, &v.multipartFilename) {
 		return
 	}
-	if !f(variables.MultipartFilenameCharset, v.multipartFilenameCharset) {
+	if !f(variables.MultipartFilenameCharset, &v.multipartFilenameCharset) {
 		return
 	}
-	if !f(variables.MultipartFilenameLanguage, v.multipartFilenameLanguage) {
+	if !f(variables.MultipartFilenameLanguage, &v.multipartFilenameLanguage) {
 		return
 	}
-	if !f(variables.MultipartName, v.multipartName) {
+	if !f(variables.MultipartName, &v.multipartName) {
 		return
 	}
-	if !f(variables.MultipartPartHeaders, v.multipartPartHeaders) {
+	if !f(variables.MultipartPartHeaders, &v.multipartPartHeaders) {
 		return
 	}
-	if !f(variables.MultipartDuplicatePartHeader, v.multipartDuplicatePartHeader) {
+	if !f(variables.MultipartDuplicatePartHeader, &v.multipartDuplicatePartHeader) {
 		return
 	}
-	if !f(variables.MultipartInvalidQuoting, v.multipartInvalidQuoting) {
+	if !f(variables.MultipartInvalidQuoting, &v.multipartInvalidQuoting) {
 		return
 	}
-	if !f(variables.MultipartFileLimitExceeded, v.multipartFileLimitExceeded) {
+	if !f(variables.MultipartFileLimitExceeded, &v.multipartFileLimitExceeded) {
 		return
 	}
-	if !f(variables.MultipartStrictError, v.multipartStrictError) {
+	if !f(variables.MultipartStrictError, &v.multipartStrictError) {
 		return
 	}
-	if !f(variables.OutboundDataError, v.outboundDataError) {
+	if !f(variables.OutboundDataError, &v.outboundDataError) {
 		return
 	}
-	if !f(variables.QueryString, v.queryString) {
+	if !f(variables.QueryString, &v.queryString) {
 		return
 	}
-	if !f(variables.RemoteAddr, v.remoteAddr) {
+	if !f(variables.RemoteAddr, &v.remoteAddr) {
 		return
 	}
-	if !f(variables.RemoteHost, v.remoteHost) {
+	if !f(variables.RemoteHost, &v.remoteHost) {
 		return
 	}
-	if !f(variables.RemotePort, v.remotePort) {
+	if !f(variables.RemotePort, &v.remotePort) {
 		return
 	}
-	if !f(variables.ReqbodyError, v.reqbodyError) {
+	if !f(variables.ReqbodyError, &v.reqbodyError) {
 		return
 	}
-	if !f(variables.ReqbodyErrorMsg, v.reqbodyErrorMsg) {
+	if !f(variables.ReqbodyErrorMsg, &v.reqbodyErrorMsg) {
 		return
 	}
-	if !f(variables.ReqbodyProcessor, v.reqbodyProcessor) {
+	if !f(variables.ReqbodyProcessor, &v.reqbodyProcessor) {
 		return
 	}
-	if !f(variables.ReqbodyProcessorError, v.reqbodyProcessorError) {
+	if !f(variables.ReqbodyProcessorError, &v.reqbodyProcessorError) {
 		return
 	}
-	if !f(variables.ReqbodyProcessorErrorMsg, v.reqbodyProcessorErrorMsg) {
+	if !f(variables.ReqbodyProcessorErrorMsg, &v.reqbodyProcessorErrorMsg) {
 		return
 	}
-	if !f(variables.RequestBasename, v.requestBasename) {
+	if !f(variables.RequestBasename, &v.requestBasename) {
 		return
 	}
-	if !f(variables.RequestBody, v.requestBody) {
+	if !f(variables.RequestBody, &v.requestBody) {
 		return
 	}
-	if !f(variables.RequestBodyLength, v.requestBodyLength) {
+	if !f(variables.RequestBodyLength, &v.requestBodyLength) {
 		return
 	}
 	if !f(variables.RequestCookies, v.requestCookies) {
@@ -3180,16 +3250,16 @@ func (v *TransactionVariables) All(f func(v variables.RuleVariable, col collecti
 	if !f(variables.RequestCookiesNames, v.requestCookiesNames) {
 		return
 	}
-	if !f(variables.RequestFilename, v.requestFilename) {
+	if !f(variables.RequestFilename, &v.requestFilename) {
 		return
 	}
-	if !f(variables.PathInfo, v.pathInfo) {
+	if !f(variables.PathInfo, &v.pathInfo) {
 		return
 	}
-	if !f(variables.AuthType, v.authType) {
+	if !f(variables.AuthType, &v.authType) {
 		return
 	}
-	if !f(variables.FullRequest, v.fullRequest) {
+	if !f(variables.FullRequest, &v.fullRequest) {
 		return
 	}
 	if !f(variables.RequestHeaders, v.requestHeaders) {
@@ -3198,31 +3268,31 @@ func (v *TransactionVariables) All(f func(v variables.RuleVariable, col collecti
 	if !f(variables.RequestHeadersNames, v.requestHeadersNames) {
 		return
 	}
-	if !f(variables.RequestLine, v.requestLine) {
+	if !f(variables.RequestLine, &v.requestLine) {
 		return
 	}
-	if !f(variables.RequestMethod, v.requestMethod) {
+	if !f(variables.RequestMethod, &v.requestMethod) {
 		return
 	}
-	if !f(variables.RequestProtocol, v.requestProtocol) {
+	if !f(variables.RequestProtocol, &v.requestProtocol) {
 		return
 	}
-	if !f(variables.RequestURI, v.requestURI) {
+	if !f(variables.RequestURI, &v.requestURI) {
 		return
 	}
-	if !f(variables.RequestURIRaw, v.requestURIRaw) {
+	if !f(variables.RequestURIRaw, &v.requestURIRaw) {
 		return
 	}
-	if !f(variables.RequestXML, v.requestXML) {
+	if !f(variables.RequestXML, &v.requestXML) {
 		return
 	}
-	if !f(variables.ResponseBody, v.responseBody) {
+	if !f(variables.ResponseBody, &v.responseBody) {
 		return
 	}
-	if !f(variables.ResponseContentLength, v.responseContentLength) {
+	if !f(variables.ResponseContentLength, &v.responseContentLength) {
 		return
 	}
-	if !f(variables.ResponseContentType, v.responseContentType) {
+	if !f(variables.ResponseContentType, &v.responseContentType) {
 		return
 	}
 	if !f(variables.ResponseHeaders, v.responseHeaders) {
@@ -3231,91 +3301,91 @@ func (v *TransactionVariables) All(f func(v variables.RuleVariable, col collecti
 	if !f(variables.ResponseHeadersNames, v.responseHeadersNames) {
 		return
 	}
-	if !f(variables.ResponseProtocol, v.responseProtocol) {
+	if !f(variables.ResponseProtocol, &v.responseProtocol) {
 		return
 	}
-	if !f(variables.ResponseStatus, v.responseStatus) {
+	if !f(variables.ResponseStatus, &v.responseStatus) {
 		return
 	}
-	if !f(variables.ResponseXML, v.responseXML) {
+	if !f(variables.ResponseXML, &v.responseXML) {
 		return
 	}
-	if !f(variables.ResponseArgs, v.responseArgs) {
+	if !f(variables.ResponseArgs, &v.responseArgs) {
 		return
 	}
-	if !f(variables.ResBodyProcessor, v.resBodyProcessor) {
+	if !f(variables.ResBodyProcessor, &v.resBodyProcessor) {
 		return
 	}
-	if !f(variables.ResBodyError, v.resBodyError) {
+	if !f(variables.ResBodyError, &v.resBodyError) {
 		return
 	}
-	if !f(variables.ResBodyErrorMsg, v.resBodyErrorMsg) {
+	if !f(variables.ResBodyErrorMsg, &v.resBodyErrorMsg) {
 		return
 	}
-	if !f(variables.ResBodyProcessorError, v.resBodyProcessorError) {
+	if !f(variables.ResBodyProcessorError, &v.resBodyProcessorError) {
 		return
 	}
-	if !f(variables.ResBodyProcessorErrorMsg, v.resBodyProcessorErrorMsg) {
+	if !f(variables.ResBodyProcessorErrorMsg, &v.resBodyProcessorErrorMsg) {
 		return
 	}
-	if !f(variables.Rule, v.rule) {
+	if !f(variables.Rule, &v.rule) {
 		return
 	}
-	if !f(variables.ServerAddr, v.serverAddr) {
+	if !f(variables.ServerAddr, &v.serverAddr) {
 		return
 	}
-	if !f(variables.ServerName, v.serverName) {
+	if !f(variables.ServerName, &v.serverName) {
 		return
 	}
-	if !f(variables.ServerPort, v.serverPort) {
+	if !f(variables.ServerPort, &v.serverPort) {
 		return
 	}
-	if !f(variables.StatusLine, v.statusLine) {
+	if !f(variables.StatusLine, &v.statusLine) {
 		return
 	}
-	if !f(variables.TX, v.tx) {
+	if !f(variables.TX, &v.tx) {
 		return
 	}
-	if !f(variables.UniqueID, v.uniqueID) {
+	if !f(variables.UniqueID, &v.uniqueID) {
 		return
 	}
-	if !f(variables.UrlencodedError, v.urlencodedError) {
+	if !f(variables.UrlencodedError, &v.urlencodedError) {
 		return
 	}
-	if !f(variables.URIParseError, v.uriParseError) {
+	if !f(variables.URIParseError, &v.uriParseError) {
 		return
 	}
 	if !f(variables.XML, v.xml) {
 		return
 	}
-	if !f(variables.Time, v.time) {
+	if !f(variables.Time, &v.time) {
 		return
 	}
-	if !f(variables.TimeDay, v.timeDay) {
+	if !f(variables.TimeDay, &v.timeDay) {
 		return
 	}
-	if !f(variables.TimeEpoch, v.timeEpoch) {
+	if !f(variables.TimeEpoch, &v.timeEpoch) {
 		return
 	}
-	if !f(variables.TimeHour, v.timeHour) {
+	if !f(variables.TimeHour, &v.timeHour) {
 		return
 	}
-	if !f(variables.TimeMin, v.timeMin) {
+	if !f(variables.TimeMin, &v.timeMin) {
 		return
 	}
-	if !f(variables.TimeMon, v.timeMon) {
+	if !f(variables.TimeMon, &v.timeMon) {
 		return
 	}
-	if !f(variables.TimeSec, v.timeSec) {
+	if !f(variables.TimeSec, &v.timeSec) {
 		return
 	}
-	if !f(variables.TimeWday, v.timeWday) {
+	if !f(variables.TimeWday, &v.timeWday) {
 		return
 	}
-	if !f(variables.TimeYear, v.timeYear) {
+	if !f(variables.TimeYear, &v.timeYear) {
 		return
 	}
-	if !f(variables.ArgumentsLimitReached, v.argumentsLimitReached) {
+	if !f(variables.ArgumentsLimitReached, &v.argumentsLimitReached) {
 		return
 	}
 }
@@ -3342,8 +3412,8 @@ type resettable interface {
 func (v *TransactionVariables) reset() {
 	v.matchNames = collections.MatchNameCache{}
 	v.operatorCache = nil
-	v.transformationCacheBytes = 0
 	v.transformText.Reset()
+	v.phaseCache.Reset()
 	v.requestHeadersJoined.Reset()
 	v.All(func(_ variables.RuleVariable, col collection.Collection) bool {
 		if r, ok := col.(resettable); ok {

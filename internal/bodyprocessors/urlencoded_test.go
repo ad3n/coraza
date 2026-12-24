@@ -11,6 +11,7 @@ import (
 	"github.com/ad3n/coraza/v3/experimental/plugins/plugintypes"
 	"github.com/ad3n/coraza/v3/internal/bodyprocessors"
 	"github.com/ad3n/coraza/v3/internal/corazawaf"
+	utils "github.com/ad3n/coraza/v3/internal/strings"
 )
 
 func TestURLEncode(t *testing.T) {
@@ -18,31 +19,42 @@ func TestURLEncode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	v := corazawaf.NewTransactionVariables()
-	m := map[string]string{
-		"a": "1",
-		"b": "2",
-		"c": "3",
-	}
-	// m to urlencoded string
-	body := ""
-	for k, v := range m {
-		body += k + "=" + v + "&"
-	}
-	body = strings.TrimSuffix(body, "&")
-	if err := bp.ProcessRequest(strings.NewReader(body), v, plugintypes.BodyProcessorOptions{}); err != nil {
-		t.Error(err)
-	}
-	if v.RequestBody().Get() != body {
-		t.Errorf("Expected %s, got %s", body, v.RequestBody().Get())
-	}
-	if rbl, _ := strconv.Atoi(v.RequestBodyLength().Get()); rbl != len(body) {
-		t.Errorf("Expected %d, got %s", len(body), v.RequestBodyLength().Get())
-	}
-	for k, val := range m {
-		if v.ArgsPost().Get(k)[0] != val {
-			t.Errorf("Expected %s, got %s", val, v.ArgsPost().Get(k)[0])
-		}
+	long := strings.Repeat("a", 10000)
+	for _, tc := range []struct {
+		name, body string
+		buffered   bool
+		want       map[string]string
+	}{
+		{"stream", "a=1&b=2&c=3", false, map[string]string{"a": "1", "b": "2", "c": "3"}},
+		{"large buffered form", "a=1&b=" + long + "&c=x+y%2B", true, map[string]string{"a": "1", "b": long, "c": "x y+"}},
+		{"escaped large field", "a=" + long + "%2B&b=2", true, map[string]string{"a": long + "+", "b": "2"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			v := corazawaf.NewTransactionVariables()
+			if tc.buffered {
+				data := []byte(tc.body)
+				var blocks utils.TextBlocks
+				if !bodyprocessors.ProcessBuffered(bp, data, v, plugintypes.BodyProcessorOptions{}, &blocks) {
+					t.Fatal("built-in form processor declined buffered input")
+				}
+				clear(data)
+				blocks.ResetForReuse()
+				blocks.Join("another", " request")
+			} else if err := bp.ProcessRequest(strings.NewReader(tc.body), v, plugintypes.BodyProcessorOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			if v.RequestBody().Get() != tc.body {
+				t.Error("raw form changed")
+			}
+			if got := v.RequestBodyLength().Get(); got != strconv.Itoa(len(tc.body)) {
+				t.Errorf("length %s, want %d", got, len(tc.body))
+			}
+			for key, val := range tc.want {
+				if got := v.ArgsPost().Get(key); len(got) != 1 || got[0] != val {
+					t.Errorf("incorrect value for %q", key)
+				}
+			}
+		})
 	}
 }
 

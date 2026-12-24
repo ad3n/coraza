@@ -11,6 +11,7 @@ import (
 	"github.com/ad3n/coraza/v3/collection"
 	"github.com/ad3n/coraza/v3/experimental/plugins/plugintypes"
 	"github.com/ad3n/coraza/v3/internal/collections"
+	utils "github.com/ad3n/coraza/v3/internal/strings"
 	"github.com/ad3n/coraza/v3/internal/sync"
 	urlutil "github.com/ad3n/coraza/v3/internal/url"
 )
@@ -35,23 +36,54 @@ func (p *urlencodedBodyProcessor) ProcessRequest(reader io.Reader, v plugintypes
 		return err
 	}
 
-	b := state.body.String()
-	// ParseQueryOrdered stops once options.ArgumentLimit pairs have been parsed
-	// (see GHSA-3ww9-vw83-9w5x), so the copy below never exceeds the cap.
-	pairs, truncated := urlutil.ParseQueryOrdered(b, '&', options.ArgumentLimit)
-	argsCol := v.ArgsPost()
-	// Add, not Set: ARGS_POST folds key case, so "user" and "User" share an
-	// entry and a Set would discard the other's values.
-	for _, kv := range pairs {
-		argsCol.Add(kv.Key, kv.Value)
-		addPHPAlias(argsCol, kv.Key, kv.Value)
+	processForm(state.body.String(), v, options, nil)
+	return nil
+}
+
+// ProcessBuffered bypasses streaming only for built-in form and raw
+// processors. Publish an immutable copy before the buffer can be reused.
+func ProcessBuffered(p plugintypes.BodyProcessor, data []byte, v plugintypes.TransactionVariables, options plugintypes.BodyProcessorOptions, blocks *utils.TextBlocks) bool {
+	switch p.(type) {
+	case *urlencodedBodyProcessor, *rawBodyProcessor:
+	default:
+		return false
 	}
+	var body string
+	if blocks != nil {
+		body = blocks.Store(data)
+	} else {
+		body = string(data)
+	}
+	if _, ok := p.(*rawBodyProcessor); ok {
+		setRequestBody(body, v)
+	} else {
+		processForm(body, v, options, blocks)
+	}
+	return true
+}
+
+func processForm(b string, v plugintypes.TransactionVariables, options plugintypes.BodyProcessorOptions, blocks *utils.TextBlocks) {
+	argsCol := v.ArgsPost()
+	truncated := urlutil.WalkForm(b, options.ArgumentLimit, blocks, func(key, value string) {
+		argsCol.Add(key, value)
+		addPHPAlias(argsCol, key, value)
+	})
+
 	if truncated {
 		v.ArgumentsLimitReached().(*collections.Single).Set("1")
 	}
+	setRequestBody(b, v)
+}
+
+func setRequestBody(b string, v plugintypes.TransactionVariables) {
 	v.RequestBody().(*collections.Single).Set(b)
-	v.RequestBodyLength().(*collections.Single).Set(strconv.Itoa(len(b)))
-	return nil
+	// ProcessRequestBody normally set the same length before dispatch.
+	length := v.RequestBodyLength().(*collections.Single)
+	var buf [20]byte
+	digits := strconv.AppendInt(buf[:0], int64(len(b)), 10)
+	if length.Get() != string(digits) {
+		length.Set(strconv.Itoa(len(b)))
+	}
 }
 
 // addPHPAlias also files the pair under the name a PHP backend would use.

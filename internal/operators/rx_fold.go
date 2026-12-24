@@ -29,15 +29,16 @@ func hasUnicodeOrOctalEscape(expr string) bool {
 	return false
 }
 
-func asciiFold(expr string) string {
-	if !strings.Contains(expr, "(?") {
-		return expr
+func asciiFold(expr string, parsed *syntax.Regexp) (string, *syntax.Regexp) {
+	if !strings.Contains(expr, "(?") || !strings.Contains(expr, "i") {
+		return expr, parsed
 	}
 	// The rewrite does not model Unicode classes or octal escapes: keep Go's folding.
 	if strings.Contains(expr, "[:^") || hasUnicodeOrOctalEscape(expr) {
-		return expr
+		return expr, parsed
 	}
 	f := &folder{expr: expr}
+	f.b.Grow(len(expr))
 	for f.i < len(expr) {
 		switch c := expr[f.i]; c {
 		case '\\':
@@ -56,15 +57,10 @@ func asciiFold(expr string) string {
 		}
 	}
 	if !f.changed {
-		return expr
+		return expr, parsed
 	}
 	out := f.b.String()
-	if _, err := syntax.Parse(expr, syntax.Perl); err == nil {
-		if _, err := syntax.Parse(out, syntax.Perl); err != nil {
-			return expr
-		}
-	}
-	return out
+	return validatedRewrite(expr, out)
 }
 
 type folder struct {
@@ -88,7 +84,10 @@ func (f *folder) pop() {
 // letter writes one literal byte, as a two-letter set when folding.
 func (f *folder) letter(c byte) {
 	if f.fold && isASCIILetter(c) {
-		f.b.WriteString("[" + string(c|0x20) + string(c&^0x20) + "]")
+		f.b.WriteByte('[')
+		f.b.WriteByte(c | 0x20)
+		f.b.WriteByte(c &^ 0x20)
+		f.b.WriteByte(']')
 		return
 	}
 	f.b.WriteByte(c)
@@ -316,7 +315,9 @@ func (f *folder) class() {
 		if f.fold && !isSet {
 			for _, p := range [...]struct{ from, to, shift rune }{{'a', 'z', -32}, {'A', 'Z', 32}} {
 				if a, z := max(lo, p.from), min(hi, p.to); a <= z {
-					extra.WriteString(string(a+p.shift) + "-" + string(z+p.shift))
+					extra.WriteByte(byte(a + p.shift))
+					extra.WriteByte('-')
+					extra.WriteByte(byte(z + p.shift))
 					f.changed = true
 				}
 			}

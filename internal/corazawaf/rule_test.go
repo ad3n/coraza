@@ -372,7 +372,7 @@ func TestRuleMsgExpandedInRuleCollection(t *testing.T) {
 	r.doEvaluate(debuglog.Noop(), types.PhaseRequestHeaders, tx, &matchedValues, 0, tx.transformationCache)
 
 	// rule.msg in the rule collection should be the expanded message
-	ruleCol := tx.variables.rule
+	ruleCol := &tx.variables.rule
 	msgValues := ruleCol.Get("msg")
 	if len(msgValues) == 0 {
 		t.Fatal("rule.msg not set in collection")
@@ -631,7 +631,7 @@ func TestExecuteTransformationsMultiMatch(t *testing.T) {
 	rule := NewRule()
 	_ = rule.AddTransformation("AppendA", transformationAppendA)
 	_ = rule.AddTransformation("AppendB", transformationAppendB)
-	transformedInput, error := rule.executeTransformationsMultimatch(nil, "input", nil)
+	transformedInput, error := rule.executeTransformationsMultimatch(nil, "input", nil, nil)
 	if error != nil {
 		t.Fatalf("Unexecpted errors executing transformations: %v", error)
 	}
@@ -653,7 +653,7 @@ func TestExecuteTransformationsMultiMatchReturnsMultipleErrors(t *testing.T) {
 	rule := NewRule()
 	_ = rule.AddTransformation("A", transformationErrorA)
 	_ = rule.AddTransformation("B", transformationErrorB)
-	_, error := rule.executeTransformationsMultimatch(nil, "arg", nil)
+	_, error := rule.executeTransformationsMultimatch(nil, "arg", nil, nil)
 	if len(error) != 2 {
 		t.Fatalf("Expected 2 errors executing transformations that returns errors, got %d", len(error))
 	}
@@ -702,6 +702,31 @@ func TestTransformArgSimple(t *testing.T) {
 }
 
 func TestTransformArgPrefixSharing(t *testing.T) {
+	t.Run("unchanged prefixes spanning multiple groups", func(t *testing.T) {
+		cache := map[transformationKey]transformationValue{}
+		rule := NewRule()
+		runs := 0
+		for i := range 65 {
+			if err := rule.AddTransformation("identity", func(v string) (string, bool, error) {
+				runs++
+				return v, false, nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if got, errs := rule.transformArg("abc", cache); got != "abc" || len(errs) != 0 || runs != i+1 {
+				t.Fatalf("prefix %d returned %q, errors %v, executions %d", i+1, got, errs, runs)
+			}
+		}
+		if err := rule.AddTransformation("replace", func(string) (string, bool, error) { return "xyz", true, nil }); err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			if got, errs := rule.transformArg("abc", cache); got != "xyz" || len(errs) != 0 || runs != 65 {
+				t.Fatalf("replacement returned %q, errors %v, identity executions %d", got, errs, runs)
+			}
+		}
+	})
+
 	transformationCache := map[transformationKey]transformationValue{}
 	md := &corazarules.MatchData{
 		Variable_: variables.RequestURI,

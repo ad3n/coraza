@@ -21,8 +21,8 @@ type Single struct {
 var _ collection.Single = &Single{}
 
 // NewSingle creates a new Single.
-func NewSingle(variable variables.RuleVariable) *Single {
-	return &Single{
+func NewSingle(variable variables.RuleVariable) Single {
+	return Single{
 		variable: variable,
 	}
 }

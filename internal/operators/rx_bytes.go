@@ -9,16 +9,18 @@ import (
 	"regexp/syntax"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/ad3n/coraza/v3/experimental/plugins/plugintypes"
+	"github.com/ad3n/coraza/v3/internal/sync"
 )
 
-// countsMultibyte reports whether expr counts characters with an atom that
+// analyzeRX reports a lower length bound and whether expr counts characters with an atom that
 // matches any character, such as . or [^x] (outside a * or + loop), and
 // names no non-ASCII character itself. Such an expression sees a multi-byte
 // sequence as one atom, where a byte matcher sees several.
-func countsMultibyte(expr string) bool {
-	re, err := syntax.Parse(expr, syntax.Perl)
-	if err != nil {
-		return false
+func analyzeRX(re *syntax.Regexp) (minimum int, bytewise, fullGroup bool) {
+	if re == nil {
+		return 0, false, false
 	}
 	counted, named := false, false
 	var walk func(re *syntax.Regexp, loop bool)
@@ -44,23 +46,60 @@ func countsMultibyte(expr string) bool {
 		}
 	}
 	walk(re, false)
-	return counted && !named
+	// A single outer capture, possibly surrounded by anchors, has the
+	// same byte span as the whole match. Repetition outside it would
+	// capture only the last iteration, so accept only these tree shapes.
+	fullGroup = re.Op == syntax.OpCapture
+	if re.Op == syntax.OpConcat && len(re.Sub) == 3 && re.Sub[1].Op == syntax.OpCapture {
+		first, last := re.Sub[0].Op, re.Sub[2].Op
+		fullGroup = (first == syntax.OpBeginText || first == syntax.OpBeginLine) && (last == syntax.OpEndText || last == syntax.OpEndLine)
+	}
+	return minLen(re), counted && !named, fullGroup
 }
 
-// bytesAsRunes returns s with every byte as the code point of the same number.
-func bytesAsRunes(s string) string {
-	r := make([]rune, len(s))
-	for i := 0; i < len(s); i++ {
-		r[i] = rune(s[i])
-	}
-	return string(r)
-}
+// Reuse one scratch buffer across input sizes, without retaining large bodies.
+const maxRuneScratch = 16 << 10
 
-// runesAsBytes undoes bytesAsRunes.
-func runesAsBytes(s string) string {
-	b := make([]byte, 0, len(s))
-	for _, r := range s {
-		b = append(b, byte(r))
+var runeScratch = sync.NewPool(func() any { return new([]byte) })
+
+func (o *rx) matchBytes(tx plugintypes.TransactionState, value string) bool {
+	// Encoding each byte as a rune takes at most two bytes.
+	scratch := runeScratch.Get().(*[]byte)
+	buf := *scratch
+	if cap(buf)/2 < len(value) {
+		size := len(value)
+		for i := 0; i < len(value); i++ {
+			if value[i] >= utf8.RuneSelf {
+				size++
+			}
+		}
+		if cap(buf) < size {
+			buf = make([]byte, 0, size)
+		}
 	}
-	return string(b)
+	for i := 0; i < len(value); i++ {
+		buf = utf8.AppendRune(buf, rune(value[i]))
+	}
+	var ok bool
+	if tx.Capturing() {
+		indices := o.re.FindSubmatchIndex(buf)
+		ok = indices != nil
+		for i := 0; i < len(indices) && i < 20; i += 2 {
+			field := ""
+			if start, end := indices[i], indices[i+1]; start >= 0 {
+				// Every encoded rune corresponds to one original byte.
+				lo := utf8.RuneCount(buf[:start])
+				field = value[lo : lo+utf8.RuneCount(buf[start:end])]
+			}
+			tx.CaptureField(i/2, field)
+		}
+	} else {
+		ok = o.re.Match(buf)
+	}
+	if cap(buf) <= maxRuneScratch {
+		clear(buf)
+		*scratch = buf[:0]
+	}
+	runeScratch.Put(scratch)
+	return ok
 }
