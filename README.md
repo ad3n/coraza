@@ -49,7 +49,7 @@ The Coraza Project maintains implementations and plugins for the following serve
 
 ## Prerequisites
 
-* Go 1.26 or newer (see [go.mod](./go.mod)), or TinyGo 0.41.1 or newer with Go 1.26. The `github.com/ad3n/gjson` dependency requires Go 1.26.
+* Go 1.27.5 or newer (see [go.mod](./go.mod)). The `github.com/ad3n/jsonschema` dependency requires Go 1.27.5.
 * Linux distribution (Debian or Centos recommended), Windows or Mac.
 
 ## Fork module
@@ -163,9 +163,7 @@ Expected directives that have to be loaded and available flags can be found in [
 
 ## Development
 
-Development and primary CI use Go 1.27.3. The module minimum remains Go 1.26
-for downstream and TinyGo compatibility; `toolchain go1.27.3` selects the
-preferred standard Go toolchain without changing the public API.
+Use Go 1.27.5 or newer for the module and its workspace.
 
 Coraza only requires Go for development. You can run `mage.go` to issue development commands.
 

@@ -41,20 +41,26 @@ func TestValidateSchemaRemoteRefIsNotShared(t *testing.T) {
 			defer srv.Close()
 			schema := fmt.Sprintf(`{"type":"object","properties":{"role":{"$ref":%q}},"required":["role"]}`, srv.URL+"/role.json")
 			root := fstest.MapFS{"s.json": {Data: []byte(schema)}}
-			build := func(ownerID uint64) plugintypes.Operator {
-				op, err := NewValidateSchema(plugintypes.OperatorOptions{
+			build := func(ownerID uint64) (plugintypes.Operator, error) {
+				return NewValidateSchema(plugintypes.OperatorOptions{
 					Arguments: "s.json", Root: root, Memoizer: memoize.NewMemoizer(ownerID),
 				})
-				if err != nil {
-					t.Fatal(err)
-				}
-				return op
 			}
 			defer memoize.Release(1)
 			defer memoize.Release(2)
-			build(1)
+			first, err := build(1)
+			if tc.firstCode != http.StatusOK {
+				if err == nil || first != nil {
+					t.Fatal("unavailable reference accepted")
+				}
+			} else if err != nil || first.Evaluate(nil, `{"role":"admin"}`) {
+				t.Fatal("initial schema rejected")
+			}
 			body, code = tc.second, 200
-			op2 := build(2)
+			op2, err := build(2)
+			if err != nil {
+				t.Fatal(err)
+			}
 			// admin is violating (true) once the second document is fetched; the first
 			// operator keeps what it fetched, the second must see the new document.
 			if got := op2.Evaluate(nil, `{"role":"admin"}`); got != tc.wantSecond {

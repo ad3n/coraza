@@ -78,10 +78,7 @@ func collectBigNumbers(schema []byte) bigNumbers {
 	return out
 }
 
-// decodeExact decodes data like json.Unmarshal into an any, but a number that
-// rounds to the same float64 as a schema number without being equal to it
-// reports ok=false. The schema library compares numbers as float64, so it
-// would accept that number as the schema one.
+// decodeExact keeps json.Number intact for schema validation after the range and collision checks.
 func (b bigNumbers) decodeExact(data string) (v any, ok bool) {
 	dec := json.NewDecoder(strings.NewReader(data))
 	dec.UseNumber()
@@ -121,12 +118,12 @@ func (b bigNumbers) convert(n any) (any, bool) {
 			c := canonicalNumber(string(t), f)
 			for _, e := range want {
 				if e == c {
-					return f, true
+					return t, true
 				}
 			}
 			return nil, false
 		}
-		return f, true
+		return t, true
 	}
 	return n, true
 }

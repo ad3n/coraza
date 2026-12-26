@@ -15,7 +15,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/kaptinlin/jsonschema"
+	"github.com/ad3n/jsonschema"
 
 	"github.com/ad3n/coraza/v3/experimental/plugins/plugintypes"
 	"github.com/ad3n/coraza/v3/types"
@@ -27,10 +27,7 @@ import (
 // (json_response_body from phase 4, else json_request_body from phase 2).
 // Returns true if validation fails (schema violation).
 //
-// Numbers are compared as 64-bit floats. A number from 2^53 up that rounds to the same
-// float as a number written in the schema, without being equal to it, is a violation, so
-// neighbours of an enum, const or bound value cannot pass for it. multipleOf still sees
-// the rounded value.
+// Numbers retain their original precision during validation.
 //
 // Arguments:
 // Path to JSON Schema file (relative to configured root filesystem).
@@ -168,11 +165,8 @@ func compileSchema(schemaData []byte) (*jsonschema.Schema, bool, error) {
 	if err != nil {
 		return nil, false, fmt.Errorf("compiling JSON schema: %v", err)
 	}
-	// Compile does not report a $ref without a target, which would then be skipped silently.
-	// A ref that loaded over the network is excused: it may be only transiently unreachable,
-	// and failing the whole operator for that would be worse than validating without it.
 	if !fetched {
-		if unresolved := schema.GetUnresolvedReferenceURIs(); len(unresolved) > 0 {
+		if unresolved := schema.UnresolvedReferenceURIs(); len(unresolved) > 0 {
 			return nil, false, fmt.Errorf("JSON schema has unresolved references: %v", unresolved)
 		}
 	}
