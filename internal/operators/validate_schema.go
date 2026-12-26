@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"path/filepath"
 	"strings"
@@ -96,33 +95,19 @@ func NewValidateSchema(options plugintypes.OperatorOptions) (plugintypes.Operato
 		return nil, fmt.Errorf("reading schema from root FS: %v", err)
 	}
 
-	var own *lockedSchema
 	schema, err := memoizeDo(options.Memoizer, memoizeKey("validateSchema", string(schemaData)), func() (any, error) {
-		s, fetched, err := compileSchema(schemaData)
+		s, err := compileSchema(schemaData)
 		if err != nil {
 			return nil, err
-		}
-		if fetched {
-			// A schema that loaded a URL depends on more than the file: keep it out of the shared cache.
-			own = &lockedSchema{schema: s}
-			return (*lockedSchema)(nil), nil
 		}
 		return &lockedSchema{schema: s}, nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	compiled, _ := schema.(*lockedSchema)
-	if compiled == nil {
-		compiled = own
-	}
-	if compiled == nil {
-		// An earlier operator marked this file as fetching documents: build our own copy.
-		s, _, err := compileSchema(schemaData)
-		if err != nil {
-			return nil, err
-		}
-		compiled = &lockedSchema{schema: s}
+	compiled, ok := schema.(*lockedSchema)
+	if !ok || compiled == nil {
+		return nil, errors.New("invalid cached JSON schema")
 	}
 
 	// The schema library is super-linear in the width of a document, so the
@@ -139,38 +124,28 @@ func NewValidateSchema(options plugintypes.OperatorOptions) (plugintypes.Operato
 	}, nil
 }
 
-// compileSchema compiles the schema and reports whether a $ref made it load a document from a URL.
-func compileSchema(schemaData []byte) (*jsonschema.Schema, bool, error) {
-	// Preliminarily validate that the schema is valid JSON
+func compileSchema(schemaData []byte) (*jsonschema.Schema, error) {
 	var jsonSchema any
 	if err := json.Unmarshal(schemaData, &jsonSchema); err != nil {
-		return nil, false, fmt.Errorf("validating schema as JSON: %v", err)
+		return nil, fmt.Errorf("validating schema as JSON: %w", err)
 	}
-
 	if err := rejectOlderDraftKeywords(jsonSchema); err != nil {
-		return nil, false, err
+		return nil, err
 	}
 
-	// Compile JSON Schema at creation time
 	compiler := jsonschema.NewCompiler()
-	fetched := false
-	for scheme, load := range compiler.Loaders {
-		load := load
-		compiler.Loaders[scheme] = func(url string) (io.ReadCloser, error) {
-			fetched = true
-			return load(url)
-		}
-	}
+	clear(compiler.Loaders)
 	schema, err := compiler.Compile(schemaData)
+	if errors.Is(err, jsonschema.ErrNoLoaderRegistered) {
+		return nil, fmt.Errorf("external JSON schema references are disabled, use local $defs: %w", jsonschema.ErrNoLoaderRegistered)
+	}
 	if err != nil {
-		return nil, false, fmt.Errorf("compiling JSON schema: %v", err)
+		return nil, fmt.Errorf("compiling JSON schema: %w", err)
 	}
-	if !fetched {
-		if unresolved := schema.UnresolvedReferenceURIs(); len(unresolved) > 0 {
-			return nil, false, fmt.Errorf("JSON schema has unresolved references: %v", unresolved)
-		}
+	if len(schema.UnresolvedReferenceURIs()) > 0 {
+		return nil, errors.New("JSON schema has unresolved references")
 	}
-	return schema, fetched, nil
+	return schema, nil
 }
 
 // olderDraftKeywords are keywords of earlier drafts that the 2020-12 compiler drops

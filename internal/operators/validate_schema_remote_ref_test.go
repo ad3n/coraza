@@ -9,66 +9,34 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
-	"testing/fstest"
 
 	"github.com/ad3n/coraza/v3/experimental/plugins/plugintypes"
 	"github.com/ad3n/coraza/v3/internal/memoize"
 )
 
-// It needs a changing HTTP server and a shared memoizer, so it is not an engine profile.
-func TestValidateSchemaRemoteRefIsNotShared(t *testing.T) {
-	tests := []struct {
-		name       string
-		first      string
-		firstCode  int
-		second     string
-		wantSecond bool
-	}{
-		{"document changed", `{"enum":["guest","admin"]}`, 200, `{"enum":["guest"]}`, true},
-		{"document was unreachable", ``, 503, `{"enum":["guest"]}`, true},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			var calls atomic.Int32
-			body, code := tc.first, tc.firstCode
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				calls.Add(1)
-				w.WriteHeader(code)
-				fmt.Fprint(w, body)
-			}))
-			defer srv.Close()
-			schema := fmt.Sprintf(`{"type":"object","properties":{"role":{"$ref":%q}},"required":["role"]}`, srv.URL+"/role.json")
-			root := fstest.MapFS{"s.json": {Data: []byte(schema)}}
-			build := func(ownerID uint64) (plugintypes.Operator, error) {
-				return NewValidateSchema(plugintypes.OperatorOptions{
-					Arguments: "s.json", Root: root, Memoizer: memoize.NewMemoizer(ownerID),
-				})
-			}
-			defer memoize.Release(1)
-			defer memoize.Release(2)
-			first, err := build(1)
-			if tc.firstCode != http.StatusOK {
-				if err == nil || first != nil {
-					t.Fatal("unavailable reference accepted")
-				}
-			} else if err != nil || first.Evaluate(nil, `{"role":"admin"}`) {
-				t.Fatal("initial schema rejected")
-			}
-			body, code = tc.second, 200
-			op2, err := build(2)
-			if err != nil {
-				t.Fatal(err)
-			}
-			// admin is violating (true) once the second document is fetched; the first
-			// operator keeps what it fetched, the second must see the new document.
-			if got := op2.Evaluate(nil, `{"role":"admin"}`); got != tc.wantSecond {
-				t.Errorf("second operator: admin violation = %v, want %v", got, tc.wantSecond)
-			}
-			if calls.Load() < 2 {
-				t.Errorf("document fetched %d time(s), want one fetch per operator", calls.Load())
-			}
+// A local server records any network access during schema compilation.
+func TestValidateSchemaRemoteRefDisabled(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		fmt.Fprint(w, `{"type":"string"}`)
+	}))
+	defer srv.Close()
+	defer memoize.Release(1)
+	cache := memoize.NewMemoizer(1)
+	for _, ref := range []string{srv.URL + "/role.json", "https" + strings.TrimPrefix(srv.URL, "http") + "/role.json", srv.URL + "/role.json"} {
+		schema := fmt.Sprintf(`{"properties":{"role":{"$ref":%q}}}`, ref)
+		op, err := NewValidateSchema(plugintypes.OperatorOptions{
+			Arguments: "s.json", Root: setupJSONSchema("s.json", schema), Memoizer: cache,
 		})
+		if op != nil || err == nil || !strings.Contains(err.Error(), "external JSON schema references are disabled") || strings.Contains(err.Error(), ref) {
+			t.Fatal("remote reference did not return a safe configuration error")
+		}
+	}
+	if calls.Load() != 0 {
+		t.Fatal("unexpected schema network access")
 	}
 }

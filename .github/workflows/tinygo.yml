@@ -27,9 +27,7 @@ jobs:
   test:
     strategy:
       matrix:
-        go-version: [1.26.x]
-        # tinygo-version must support the go-version above: 0.41 is the first release that
-        # builds with Go 1.26.
+        go-version: [1.27.5]
         tinygo-version: [0.41.1]
         os: [ubuntu-latest]
     runs-on: ${{ matrix.os }}

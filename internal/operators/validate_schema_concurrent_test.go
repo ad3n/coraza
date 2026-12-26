@@ -1,7 +1,7 @@
 // Copyright 2026 Juan Pablo Tosso and the OWASP Coraza contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//go:build !tinygo
+//go:build !tinygo && !coraza.disabled_operators.validateSchema
 
 // Copyright 2026 The OWASP Coraza contributors
 // SPDX-License-Identifier: Apache-2.0

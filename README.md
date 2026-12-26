@@ -54,10 +54,12 @@ The Coraza Project maintains implementations and plugins for the following serve
 
 ## Fork module
 
-This fork uses `github.com/ad3n/coraza/v3` and `github.com/ad3n/gjson v1.0.0`.
+This fork uses `github.com/ad3n/coraza/v3`, `github.com/ad3n/gjson v1.0.3` and `github.com/ad3n/jsonschema v1.0.3`.
 Update application and plugin imports together: Go treats types from the upstream
 and fork module paths as different types. The Go package name remains `coraza`.
 Historical upstream links are retained for attribution.
+
+For `@validateSchema`, keep referenced schemas in the same JSON document using `$defs` and local references such as `#/$defs/address`. External schema loading is disabled.
 
 See the [performance scan](docs/performance-scan.md) for allocation measurements
 and optimization candidates.

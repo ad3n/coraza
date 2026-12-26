@@ -28,7 +28,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        go-version: [1.27.3]
+        go-version: [1.27.5]
         os: [ubuntu-latest]
         build-flag:
           - ""
@@ -46,17 +46,17 @@ jobs:
           - "coraza.rule.mandatory_rule_id_check,coraza.rule.case_sensitive_args_keys,coraza.rule.regex_multiline"
           - "coraza.rule.multiphase_evaluation,coraza.rule.mandatory_rule_id_check,coraza.rule.case_sensitive_args_keys,coraza.rule.regex_multiline,coraza.no_memoize,no_fs_access,coraza.rule.rx_prefilter"
         include:
-          - go-version: 1.26.x
+          - go-version: 1.27.x
             os: ubuntu-latest
             build-flag: ""
-          - go-version: 1.26.x
+          - go-version: 1.27.x
             os: ubuntu-latest
             build-flag: "coraza.rule.multiphase_evaluation,coraza.rule.mandatory_rule_id_check,coraza.rule.case_sensitive_args_keys,coraza.rule.regex_multiline,coraza.no_memoize,no_fs_access"
     runs-on: ${{ matrix.os }}
     permissions:
       contents: read
     env:
-      GOLANG_BASE_VERSION: "1.27.3"
+      GOLANG_BASE_VERSION: "1.27.5"
     steps:
       - name: Checkout code
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -107,10 +107,7 @@ jobs:
         # "only" additionally makes the standard library's non-approved algorithms error or
         # panic, which is what catches an unguarded md5.Sum/sha1.Sum at package-init time.
         godebug: ["fips140=on", "fips140=only"]
-        # FIPS-relevant behavior shifts between Go releases (1.26 filtered non-approved curves out
-        # of the crypto/tls defaults), so both the oldest supported and the current release are
-        # exercised.
-        go-version: [1.26.x, 1.27.3]
+        go-version: [1.27.x, 1.27.5]
     runs-on: ubuntu-latest
     permissions:
       contents: read
